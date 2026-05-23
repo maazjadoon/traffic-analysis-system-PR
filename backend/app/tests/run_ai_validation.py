@@ -13,7 +13,7 @@ from app.ai.retraining import TrafficModelRetrainingPipeline
 
 def verify_all_ai_components():
     print("======================================================================")
-    print(" 🚀 STARTING PRODUCTION-GRADE AI ENGINE INTEGRATION TESTING")
+    print(" STARTING PRODUCTION-GRADE AI ENGINE INTEGRATION TESTING")
     print("======================================================================")
 
     # 1. Verify Model Optimization Module
@@ -72,19 +72,19 @@ def verify_all_ai_components():
     # 4. Verify Database & ORM Integrations
     print("\n--- [4/4] Testing Backend Database & Schema Alterations ---")
     try:
-        from sqlalchemy import create_engine
+        from sqlalchemy import create_engine, text
         from sqlalchemy.orm import sessionmaker
         engine = create_engine(settings.SYNC_DATABASE_URL)
         SessionLocal = sessionmaker(bind=engine)
         db = SessionLocal()
-        db.execute(torch.text("SELECT 1") if hasattr(torch, "text") else "SELECT 1")
+        db.execute(text("SELECT 1"))
         print("  [OK] Authoritative DB engine connections verified.")
         db.close()
     except Exception as e:
         print(f"  [FAIL] DB check failed: {e}")
 
     print("\n======================================================================")
-    print(" 🎉 PRODUCTION-GRADE AI INTEGRATION CHECKS COMPLETED")
+    print(" PRODUCTION-GRADE AI INTEGRATION CHECKS COMPLETED")
     print("======================================================================")
 
 if __name__ == "__main__":

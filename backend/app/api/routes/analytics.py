@@ -491,6 +491,11 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
                 frame_no=frame_no,
             )
 
+            # Compress to JPEG
+            ret_enc, buf = cv2.imencode('.jpg', annotated)
+            if not ret_enc:
+                continue
+
             yield (
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n\r\n"

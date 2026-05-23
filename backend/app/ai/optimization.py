@@ -29,7 +29,7 @@ class TrafficModelOptimizer:
         # Save pruned model locally
         base, ext = os.path.splitext(self.model_path)
         pruned_path = f"{base}_pruned{ext}"
-        model.save(pruned_path)
+        torch.save(pytorch_model.state_dict(), pruned_path)
         print(f"[Optimizer SUCCESS] Pruned {pruned_layers} Conv2d layers. Saved pruned model to: {pruned_path}")
         return pruned_path
 
@@ -47,7 +47,7 @@ class TrafficModelOptimizer:
         
         base, ext = os.path.splitext(self.model_path)
         quantized_path = f"{base}_fp16{ext}"
-        model.save(quantized_path)
+        torch.save(pytorch_model.state_dict(), quantized_path)
         print(f"[Optimizer SUCCESS] Mixed precision FP16 conversion complete. Saved to: {quantized_path}")
         return quantized_path
 
