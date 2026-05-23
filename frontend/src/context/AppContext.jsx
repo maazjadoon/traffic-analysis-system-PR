@@ -52,6 +52,29 @@ function appReducer(state, action) {
         analysis: { ...state.analysis, triggered: true },
       };
 
+    // Go one step back in the wizard.
+    // analyze → draw  (keep video + gates so user can re-draw without re-uploading)
+    // draw    → upload (full reset — user wants a different file)
+    case 'STEP_BACK':
+      if (state.step === 'analyze') {
+        return { ...state, step: 'draw' };
+      }
+      if (state.step === 'draw') {
+        return { ...INITIAL_STATE };
+      }
+      return state;
+
+    // Load a completed historical video directly into the analyze view.
+    // Gates are considered saved (they were saved when originally analysed).
+    case 'LOAD_VIDEO':
+      return {
+        ...INITIAL_STATE,
+        step:     'analyze',
+        video:    { id: action.id, fileName: action.fileName },
+        gates:    { saved: true },
+        analysis: { triggered: true, frameStride: 2 },
+      };
+
     case 'RESTART':
       return { ...INITIAL_STATE };
 
@@ -79,6 +102,14 @@ export function AppProvider({ children }) {
 
     onAnalysisTriggered: useCallback(() =>
       dispatch({ type: 'ANALYSIS_TRIGGERED' }), []),
+
+    /** Go one wizard step back (analyze→draw or draw→upload). */
+    stepBack: useCallback(() =>
+      dispatch({ type: 'STEP_BACK' }), []),
+
+    /** Load a past completed video straight into the Analyze view. */
+    loadVideo: useCallback((id, fileName) =>
+      dispatch({ type: 'LOAD_VIDEO', id, fileName }), []),
 
     restart: useCallback(() =>
       dispatch({ type: 'RESTART' }), []),

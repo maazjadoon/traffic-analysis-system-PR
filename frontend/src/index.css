@@ -15,6 +15,7 @@
   --bg-base:    #0a0a0a;
   --bg-surface: #111111;
   --bg-raised:  #1a1a1a;
+  --bg-card:    #161616;   /* alias used in modals / card headers */
   --bg-inset:   #0d0d0d;
 
   /* Borders — solid, crisp */
@@ -551,6 +552,16 @@ code, kbd, samp, pre {
 .spin  { animation: spin 1s linear infinite; }
 .blink { animation: blink 1.2s ease-in-out infinite; }
 .slide-in { animation: slide-in 0.2s ease forwards; }
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 20px)); }
+  to   { opacity: 1; transform: translate(-50%, -50%); }
+}
 
 /* ── Scrollbar ─────────────────────────────────────────────────────────────── */
 ::-webkit-scrollbar            { width: 6px; height: 6px; }

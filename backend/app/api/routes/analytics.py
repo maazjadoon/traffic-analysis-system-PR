@@ -55,60 +55,65 @@ def _draw_hud_overlay(
     fps: float,
     frame_no: int,
 ) -> np.ndarray:
-    """Draw a premium dark-glass HUD overlay on top of the annotated frame."""
+    """Draw a compact dark-glass HUD scaled proportionally to the frame resolution."""
     h, w = frame.shape[:2]
 
+    # UI scale: base reference is 640×360.  Wider-but-shorter frames (e.g. 640×232)
+    # are bounded by the height axis so the HUD doesn't eat the view.
+    ui_scale = min(w / 640.0, h / 360.0, 1.0)
+    font_s  = max(0.30, round(0.40 * ui_scale, 2))
+    line_h  = max(13, int(18 * ui_scale))
+
     # ── Top-left: stream info badge ──────────────────────────────────────────
-    badge_txt = f"LIVE  |  Frame {frame_no}  |  {fps:.0f} FPS"
-    (bw, bh), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+    badge_txt = f"LIVE | Fr {frame_no} | {fps:.0f}fps"
+    (bw, bh), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, font_s, 1)
     overlay = frame.copy()
-    cv2.rectangle(overlay, (8, 8), (bw + 24, bh + 20), (10, 10, 20), -1)
+    cv2.rectangle(overlay, (4, 4), (bw + 18, bh + 12), (10, 10, 20), -1)
     cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
-    # pulsing red dot
-    dot_x, dot_y = 18, 8 + bh // 2 + 6
-    pulse_r = int(5 + 2 * abs(np.sin(frame_no * 0.15)))
+    dot_x, dot_y = 12, 4 + bh // 2 + 5
+    pulse_r = max(3, int((4 + abs(np.sin(frame_no * 0.15))) * ui_scale))
     cv2.circle(frame, (dot_x, dot_y), pulse_r, (60, 60, 240), -1)
-    cv2.putText(frame, badge_txt, (dot_x + pulse_r + 6, dot_y + 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
+    cv2.putText(frame, badge_txt, (dot_x + pulse_r + 4, dot_y + 4),
+                cv2.FONT_HERSHEY_SIMPLEX, font_s, (220, 220, 220), 1, cv2.LINE_AA)
 
     # ── Top-right: Counting HUD panel ────────────────────────────────────────
     hud_lines = []
     if paths:
         for p in paths:
-            p_id = p["id"]
-            cnt = crossing_counts.get(str(p_id), {"A_TO_B": 0, "B_TO_A": 0})
-            dir_a = p.get("dir_a") or "A→B"
-            dir_b = p.get("dir_b") or "B→A"
+            p_id  = p["id"]
+            cnt   = crossing_counts.get(str(p_id), {"A_TO_B": 0, "B_TO_A": 0})
+            dir_a = (p.get("dir_a") or "A→B")[:7]   # truncate long labels
+            dir_b = (p.get("dir_b") or "B→A")[:7]
             hud_lines.append(f"[{p['label']}]")
-            hud_lines.append(f"  {dir_a}: {cnt['A_TO_B']}    {dir_b}: {cnt['B_TO_A']}")
+            hud_lines.append(f" {dir_a}:{cnt['A_TO_B']}  {dir_b}:{cnt['B_TO_A']}")
     else:
-        hud_lines.append("Active Detections")
-        hud_lines.append(f"  In Frame:  {active_count}")
-        hud_lines.append("Total Tracked")
-        hud_lines.append(f"  Unique:    {unique_count}")
+        hud_lines.append(f"InFr:{active_count}  Uniq:{unique_count}")
 
-    panel_h = 18 + len(hud_lines) * 24 + 10
-    panel_w = 280
-    px1 = w - panel_w - 12
-    py1 = 8
-    px2 = w - 12
-    py2 = py1 + panel_h
+    panel_w = min(int(190 * ui_scale), w // 3)
+    panel_h = 20 + len(hud_lines) * line_h + 4
+    px1 = w - panel_w - 5
+    py1 = 4
+    px2 = w - 5
+    py2 = min(py1 + panel_h, h - 4)
 
     ov2 = frame.copy()
     cv2.rectangle(ov2, (px1, py1), (px2, py2), (8, 12, 28), -1)
     cv2.rectangle(ov2, (px1, py1), (px2, py2), (110, 70, 210), 1)
     cv2.addWeighted(ov2, 0.78, frame, 0.22, 0, frame)
 
-    cv2.putText(frame, "AI TRAFFIC HUD", (px1 + 10, py1 + 15),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (170, 130, 255), 1, cv2.LINE_AA)
-    cv2.line(frame, (px1 + 8, py1 + 20), (px2 - 8, py1 + 20), (80, 60, 130), 1)
+    cv2.putText(frame, "AI TRAFFIC", (px1 + 5, py1 + 13),
+                cv2.FONT_HERSHEY_SIMPLEX, font_s, (170, 130, 255), 1, cv2.LINE_AA)
+    cv2.line(frame, (px1 + 4, py1 + 17), (px2 - 4, py1 + 17), (80, 60, 130), 1)
 
     for i, line in enumerate(hud_lines):
-        color = (0, 255, 200) if not line.startswith("  ") else (200, 200, 200)
-        cv2.putText(frame, line, (px1 + 10, py1 + 36 + i * 24),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 1, cv2.LINE_AA)
+        color = (0, 255, 200) if not line.startswith(" ") else (180, 180, 180)
+        y_pos = py1 + 20 + (i + 1) * line_h
+        if y_pos < py2 - 1:
+            cv2.putText(frame, line, (px1 + 5, y_pos),
+                        cv2.FONT_HERSHEY_SIMPLEX, font_s, color, 1, cv2.LINE_AA)
 
     return frame
+
 
 
 def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
@@ -193,6 +198,9 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
     track_history: dict = {}     # track_id -> last (cx, cy)
     track_class_map: dict = {}
     unique_ids: set = set()
+    # Sequential display IDs: maps raw ByteTrack ID -> 1-indexed label
+    display_id_seq: int = 0
+    display_id_map: dict = {}
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -330,7 +338,12 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
                         class_name = result.names[cls_id]
                     track_class_map[t_id] = class_name
                     unique_ids.add(t_id)
-                    labels.append(f"#{t_id} {class_name} {conf:.2f}")
+                    # Assign sequential display ID so labels show #1, #2 … not large ByteTrack counters
+                    if t_id not in display_id_map:
+                        display_id_seq += 1
+                        display_id_map[t_id] = display_id_seq
+                    disp_id = display_id_map[t_id]
+                    labels.append(f"#{disp_id} {class_name} {conf:.2f}")
 
                     x1, y1, x2, y2 = tracked.xyxy[idx]
                     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
@@ -453,6 +466,34 @@ async def get_processed_video(video_id: UUID):
     if not os.path.exists(video_path):
         raise HTTPException(status_code=404, detail="Processed video not found or still processing.")
     return FileResponse(video_path, media_type="video/mp4")
+
+
+@router.get("/videos")
+async def list_videos(db: AsyncSession = Depends(get_db)):
+    """List all uploaded videos with status and metadata, newest first.
+    Used by the frontend Video History panel.
+    """
+    query = text("""
+        SELECT id, filename, status, frame_count, fps, duration_sec, processed_at
+        FROM videos
+        ORDER BY processed_at DESC NULLS LAST, id DESC
+        LIMIT 100
+    """)
+    rows = (await db.execute(query)).fetchall()
+
+    videos = []
+    for r in rows:
+        videos.append({
+            "id":           str(r[0]),
+            "filename":     r[1],
+            "status":       r[2],
+            "frame_count":  r[3],
+            "fps":          float(r[4]) if r[4] else None,
+            "duration_sec": float(r[5]) if r[5] else None,
+            "processed_at": r[6].isoformat() if r[6] else None,
+        })
+
+    return {"videos": videos}
 
 
 @router.get("/stream-detection/{video_id}")

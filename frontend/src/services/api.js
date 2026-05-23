@@ -87,6 +87,11 @@ export const trafficApi = {
   getStreamDetectionUrl: (videoId) => {
     return `${API_BASE_URL}/stream-detection/${videoId}`;
   },
+
+  /** Fetch all historical videos (newest first) for the History panel. */
+  getVideoList: () => {
+    return api.get('/videos');
+  },
 };
 
 export default api;

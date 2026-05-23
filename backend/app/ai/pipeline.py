@@ -98,6 +98,12 @@ class TrafficPipeline:
         
         # Local counts tracking for live HUD drawing
         self.crossing_counts: Dict[UUID, Dict[str, int]] = {}
+
+        # Sequential display IDs (1-indexed) for rendered video labels.
+        # ByteTrack's internal IDs increment globally and reach large numbers in
+        # dense traffic. These map ByteTrack ID -> clean #1, #2, #3 … labels.
+        self._display_id_seq: int = 0
+        self._display_id_map: Dict[int, int] = {}
         
         # supervision v0.14 API: BoxAnnotator.annotate() accepts labels= directly.
         # LabelAnnotator was added in later versions — do NOT use it here.
@@ -456,6 +462,12 @@ class TrafficPipeline:
                     else:
                         class_name = self.default_classes.get(cls_id, "vehicle")
 
+                    # Save the raw ByteTrack ID *before* any Re-ID merge.
+                    # After vehicle_uuid is resolved we register it in track_uuid_map
+                    # so future frames skip the merge lookup entirely (eliminates the
+                    # repeated "Merging tracker X into Y" log spam).
+                    raw_tracker_id = tracker_id
+
                     # 5. Handle tracking Re-ID gap merges
                     # If this tracker ID is new, check if we can merge it with a recently lost track
                     if tracker_id not in self.track_uuid_map:
@@ -466,7 +478,7 @@ class TrafficPipeline:
                             # Remove from inactive tracking pool
                             self.inactive_tracks.pop(merged_id, None)
                             tracker_id = merged_id
-                    
+
                     # Store track metadata maps
                     self.track_class_map[tracker_id] = class_name
                     self.track_conf_history.setdefault(tracker_id, []).append(conf)
@@ -482,7 +494,7 @@ class TrafficPipeline:
                         vehicle_uuid = uuid_v4 = os.urandom(16)
                         # We format as standard UUID string for database engine inserts
                         vehicle_uuid = str(UUID(bytes=uuid_v4))
-                        
+
                         db_result = self.db.execute(
                             text("INSERT INTO vehicles (id, video_id, track_id, class_name, confidence_avg, first_seen_frame) "
                             "VALUES (:id, :video_id, :track_id, :class_name, :confidence_avg, :first_seen_frame) "
@@ -512,6 +524,21 @@ class TrafficPipeline:
                             }
                         )
                         self.db.commit()
+
+                    # Register the raw ByteTrack ID so the merge lookup is skipped
+                    # on every subsequent frame this ByteTrack ID appears.
+                    if raw_tracker_id != tracker_id:
+                        self.track_uuid_map[raw_tracker_id] = vehicle_uuid
+
+                    # Assign sequential display ID (first time the resolved track is seen).
+                    # Raw ByteTrack IDs restart from large numbers after Re-ID gaps —
+                    # mapping them to 1, 2, 3 … keeps labels human-readable.
+                    if tracker_id not in self._display_id_map:
+                        self._display_id_seq += 1
+                        self._display_id_map[tracker_id] = self._display_id_seq
+                    # Mirror the same display ID onto the raw ByteTrack ID
+                    if raw_tracker_id not in self._display_id_map:
+                        self._display_id_map[raw_tracker_id] = self._display_id_map[tracker_id]
 
                     # Save trajectory points in batch
                     # Store trajectory point every 5th frame to conserve disk space
@@ -581,46 +608,60 @@ class TrafficPipeline:
                 if len(tracked) > 0:
                     labels = []
                     for idx in range(len(tracked)):
-                        t_id = int(tracked.tracker_id[idx])
-                        cls_id = int(tracked.class_id[idx])
-                        conf = float(tracked.confidence[idx])
-                        class_name = self.track_class_map.get(t_id, self.default_classes.get(cls_id, "vehicle"))
-                        labels.append(f"#{t_id} {class_name} {conf:.2f}")
+                        t_id      = int(tracked.tracker_id[idx])
+                        cls_id    = int(tracked.class_id[idx])
+                        conf      = float(tracked.confidence[idx])
+                        class_name = self.track_class_map.get(
+                            t_id, self.default_classes.get(cls_id, "vehicle")
+                        )
+                        # Use sequential display ID instead of raw ByteTrack counter
+                        disp_id = self._display_id_map.get(t_id, t_id)
+                        labels.append(f"#{disp_id} {class_name} {conf:.2f}")
                     
                     annotated_frame = self.box_annotator.annotate(
                         scene=annotated_frame, detections=tracked, labels=labels
                     )
                 
-                # Draw the Traffic Crossing Counts HUD (top-right corner overlay)
+                # Draw the Traffic Crossing Counts HUD — sized proportionally to the frame
                 num_paths = len(self.paths)
                 if num_paths > 0:
-                    hud_w = 280
-                    hud_h = 44 + 26 * num_paths
-                    hud_x1 = width - hud_w - 10
-                    hud_y1 = 10
-                    hud_x2 = width - 10
-                    hud_y2 = hud_y1 + hud_h
-                    
-                    # Draw semi-transparent dark panel — blend ONLY the panel region, not the whole frame
+                    # Scale to frame: keep panel to ≤ 1/3 of width and compact line height
+                    hud_w  = min(190, width // 3)
+                    line_h = 16
+                    hud_h  = 28 + line_h * num_paths + 4
+                    hud_x1 = width  - hud_w - 5
+                    hud_y1 = 5
+                    hud_x2 = width  - 5
+                    hud_y2 = min(height - 4, hud_y1 + hud_h)
+
+                    # Semi-transparent dark panel — blend only the panel ROI
                     overlay = annotated_frame.copy()
                     cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (15, 15, 25), -1)
                     cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (139, 92, 246), 1)
-                    # addWeighted: annotated_frame×0.3 + overlay×0.7 inside panel region only
-                    roi = annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2]
-                    overlay_roi = overlay[hud_y1:hud_y2, hud_x1:hud_x2]
-                    annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2] = cv2.addWeighted(overlay_roi, 0.75, roi, 0.25, 0)
-                    
-                    cv2.putText(annotated_frame, "Traffic Crossing HUD", (hud_x1 + 15, hud_y1 + 25),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-                    cv2.line(annotated_frame, (hud_x1 + 15, hud_y1 + 32), (hud_x2 - 15, hud_y1 + 32), (100, 100, 100), 1)
-                    
+                    roi    = annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2]
+                    ov_roi = overlay[hud_y1:hud_y2, hud_x1:hud_x2]
+                    # Guard against shape mismatch on unusual frame sizes
+                    if roi.shape == ov_roi.shape and roi.size > 0:
+                        annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2] = cv2.addWeighted(
+                            ov_roi, 0.75, roi, 0.25, 0
+                        )
+
+                    cv2.putText(annotated_frame, "Crossings", (hud_x1 + 5, hud_y1 + 13),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 170, 255), 1, cv2.LINE_AA)
+                    cv2.line(annotated_frame,
+                             (hud_x1 + 3, hud_y1 + 17), (hud_x2 - 3, hud_y1 + 17),
+                             (80, 60, 130), 1)
+
                     for i, p in enumerate(self.paths):
-                        p_id = p["id"]
+                        p_id   = p["id"]
                         counts = self.crossing_counts.get(p_id, {"A_TO_B": 0, "B_TO_A": 0})
-                        label = p["label"]
-                        text_line = f"{label}: {p['dir_a']}={counts['A_TO_B']} | {p['dir_b']}={counts['B_TO_A']}"
-                        cv2.putText(annotated_frame, text_line, (hud_x1 + 15, hud_y1 + 55 + i * 25),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                        da     = (p.get("dir_a") or "A")[:8]
+                        db_    = (p.get("dir_b") or "B")[:8]
+                        txt    = f"{p['label']}: {da}={counts['A_TO_B']} {db_}={counts['B_TO_A']}"
+                        y_pos  = hud_y1 + 28 + i * line_h
+                        if y_pos < hud_y2 - 2:
+                            cv2.putText(annotated_frame, txt, (hud_x1 + 5, y_pos),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 200), 1, cv2.LINE_AA)
                 
                 # Write the annotated frame and cache it for stride-gap filling
                 video_writer.write(annotated_frame)

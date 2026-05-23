@@ -1,7 +1,8 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { useApp } from './context/AppContext';
 import SkeletonLoader from './components/ui/SkeletonLoader';
-import { ArrowLeft, CheckCircle2 } from 'lucide-react';
+import VideoHistory from './components/VideoHistory/VideoHistory';
+import { ArrowLeft, CheckCircle2, RotateCcw, History } from 'lucide-react';
 
 /* ── Dynamic imports — each step is a separate JS chunk (code-split) ──────── */
 const UploadView  = lazy(() => import('./views/UploadView'));
@@ -15,11 +16,14 @@ const STEPS = [
   { key: 'analyze', label: 'Analyze' },
 ];
 
-function WizardNav({ step, onRestart }) {
+/* ── Wizard nav with Back + History ─────────────────────────────────────── */
+function WizardNav({ step, onBack, onRestart, onHistory }) {
   const currentIdx = STEPS.findIndex(s => s.key === step);
+  const backLabel  = step === 'analyze' ? '← Re-draw Gates' : '← New Video';
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+      {/* Step indicators */}
       <nav className="wizard-nav" aria-label="Workflow steps">
         {STEPS.map((s, i) => {
           const isDone   = i < currentIdx;
@@ -39,13 +43,42 @@ function WizardNav({ step, onRestart }) {
         })}
       </nav>
 
+      {/* History button — always visible */}
+      <button
+        id="btn-history"
+        className="btn btn-secondary"
+        style={{ fontSize: '0.75rem' }}
+        onClick={onHistory}
+        title="Video History"
+      >
+        <History size={13} />
+        History
+      </button>
+
+      {/* Back button — shown once past upload step */}
       {step !== 'upload' && (
         <button
+          id="btn-back"
           className="btn btn-secondary"
           style={{ fontSize: '0.75rem' }}
-          onClick={onRestart}
+          onClick={onBack}
+          title={backLabel}
         >
-          <ArrowLeft size={13} /> Restart
+          <ArrowLeft size={13} />
+          {backLabel}
+        </button>
+      )}
+
+      {/* Full restart — shown once past upload step */}
+      {step !== 'upload' && (
+        <button
+          id="btn-restart"
+          className="btn btn-secondary"
+          style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}
+          onClick={onRestart}
+          title="Restart from scratch"
+        >
+          <RotateCcw size={13} />
         </button>
       )}
     </div>
@@ -56,6 +89,7 @@ function WizardNav({ step, onRestart }) {
 export default function App() {
   const { state, actions } = useApp();
   const { step } = state;
+  const [showHistory, setShowHistory] = useState(false);
 
   return (
     <div className="app-shell">
@@ -64,7 +98,12 @@ export default function App() {
         <span className="app-wordmark">
           Omni<span>Traffic</span> Studio
         </span>
-        <WizardNav step={step} onRestart={actions.restart} />
+        <WizardNav
+          step={step}
+          onBack={actions.stepBack}
+          onRestart={actions.restart}
+          onHistory={() => setShowHistory(true)}
+        />
       </header>
 
       {/* ── Main content ─────────────────────────────────────────────────── */}
@@ -75,6 +114,11 @@ export default function App() {
           {step === 'analyze' && <AnalyzeView />}
         </Suspense>
       </main>
+
+      {/* ── History modal ─────────────────────────────────────────────────── */}
+      {showHistory && (
+        <VideoHistory onClose={() => setShowHistory(false)} />
+      )}
     </div>
   );
 }
