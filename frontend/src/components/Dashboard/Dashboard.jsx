@@ -1,246 +1,255 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  PieChart, Pie, Cell, LineChart, Line
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  PieChart, Pie, Cell, LineChart, Line,
 } from 'recharts';
+import { useApp } from '../../context/AppContext';
 import { trafficApi } from '../../services/api';
 import {
-  Download, RefreshCw, BarChart2, Activity, ShieldAlert, Award,
-  Radio, Film, Zap, Layers
+  Download, RefreshCw, Radio, Film, AlertTriangle,
+  TrendingUp, Gauge, Award,
 } from 'lucide-react';
 
-// ─── Small helper: animated "LIVE" dot indicator ──────────────────────────────
-const LiveDot = () => (
-  <span style={{
-    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
-    background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)',
-    padding: '0.2rem 0.6rem', borderRadius: '20px',
-    fontSize: '0.7rem', fontWeight: 700, letterSpacing: '0.05em', color: '#EF4444'
-  }}>
+/* ─── Chart palette — NO purple/indigo ──────────────────────────────────── */
+const CLASS_COLORS = {
+  car:        '#00e5ff',
+  motorcycle: '#e8ff47',
+  truck:      '#ff6b35',
+  bus:        '#ff3b3b',
+  bicycle:    '#00e676',
+  rickshaw:   '#ffb800',
+  auto:       '#f0a500',
+  tractor:    '#a0cfff',
+  vehicle:    '#666666',
+};
+
+const TOOLTIP_STYLE = {
+  background: 'var(--bg-raised)',
+  border: '1px solid var(--border)',
+  borderRadius: 'var(--radius)',
+  color: 'var(--text-primary)',
+  fontFamily: 'var(--font-mono)',
+  fontSize: '0.75rem',
+};
+
+/* ─── Sub-components ────────────────────────────────────────────────────── */
+
+function LiveDot() {
+  return (
     <span style={{
-      width: 7, height: 7, borderRadius: '50%', background: '#EF4444',
-      animation: 'pulse 1.4s ease-in-out infinite'
-    }} />
-    LIVE
-  </span>
-);
+      display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+      fontFamily: 'var(--font-mono)', fontSize: '0.65rem', fontWeight: 500,
+      letterSpacing: '0.06em', color: 'var(--danger)',
+    }}>
+      <span style={{
+        width: 6, height: 6, borderRadius: '50%',
+        background: 'var(--danger)', display: 'inline-block',
+        animation: 'blink 1.2s ease-in-out infinite',
+      }} />
+      LIVE
+    </span>
+  );
+}
 
-// ─── Tab button ───────────────────────────────────────────────────────────────
-const TabBtn = ({ active, onClick, icon: Icon, label, badge }) => (
-  <button
-    onClick={onClick}
-    style={{
-      display: 'flex', alignItems: 'center', gap: '0.45rem',
-      padding: '0.55rem 1.1rem',
-      borderRadius: 'var(--radius-md)',
-      border: active ? '1px solid rgba(139,92,246,0.5)' : '1px solid transparent',
-      background: active
-        ? 'linear-gradient(135deg,rgba(139,92,246,0.2),rgba(59,130,246,0.15))'
-        : 'rgba(255,255,255,0.04)',
-      color: active ? '#fff' : 'var(--text-secondary)',
-      fontFamily: 'var(--font-heading)',
-      fontWeight: 600,
-      fontSize: '0.85rem',
-      cursor: 'pointer',
-      transition: 'var(--transition-smooth)',
-      boxShadow: active ? '0 0 16px rgba(139,92,246,0.2)' : 'none',
-    }}
-  >
-    {Icon && <Icon size={15} />}
-    {label}
-    {badge}
-  </button>
-);
+function StatCard({ icon: Icon, label, value, sub, accentColor = 'var(--data)' }) {
+  return (
+    <div className="card" style={{ padding: '1.25rem 1.5rem' }}>
+      <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-start' }}>
+        <div style={{
+          width: 40, height: 40, borderRadius: 'var(--radius)',
+          border: '1px solid var(--border)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          flexShrink: 0, color: accentColor,
+        }}>
+          <Icon size={18} />
+        </div>
+        <div className="stat-cell" style={{ minWidth: 0 }}>
+          <span className="stat-label">{label}</span>
+          <span className="stat-value" style={{ fontSize: '1.75rem' }}>{value}</span>
+          {sub && <span className="stat-sub truncate">{sub}</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
-// ─── Main Dashboard ───────────────────────────────────────────────────────────
-const Dashboard = ({ videoId }) => {
-  const [status, setStatus]           = useState(null);
-  const [pathStats, setPathStats]     = useState([]);
-  const [analytics, setAnalytics]     = useState(null);
-  const [pollingActive, setPollingActive] = useState(true);
-  const [timeSeriesData, setTimeSeriesData] = useState([]);
-  const [playerTab, setPlayerTab]     = useState('stream'); // 'stream' | 'video'
-  const [streamError, setStreamError] = useState(false);
+function CongestionBadge({ level }) {
+  if (level === 'red')   return <span className="badge badge-danger">Heavy</span>;
+  if (level === 'amber') return <span className="badge badge-warn">Dense</span>;
+  return <span className="badge badge-ok">Light</span>;
+}
+
+/* ─── Main Dashboard ─────────────────────────────────────────────────────── */
+export default function Dashboard() {
+  const { state } = useApp();
+  const videoId = state.video?.id;
+
+  const [status,       setStatus]       = useState(null);
+  const [pathStats,    setPathStats]    = useState([]);
+  const [analytics,    setAnalytics]    = useState(null);
+  const [polling,      setPolling]      = useState(true);
+  const [timeSeries,   setTimeSeries]   = useState([]);
+  const [tab,          setTab]          = useState('stream'); // 'stream' | 'video'
+  const [streamError,  setStreamError]  = useState(false);
   const imgRef = useRef(null);
 
-  // ── Data polling ─────────────────────────────────────────────────────────
-  const fetchDashboardData = async () => {
+  /* ── Data fetch ─────────────────────────────────────────────────────── */
+  const refresh = async () => {
     if (!videoId) return;
     try {
-      const statusRes = await trafficApi.getVideoStatus(videoId);
-      setStatus(statusRes);
+      const s = await trafficApi.getVideoStatus(videoId);
+      setStatus(s);
 
-      if (statusRes.status === 'done' || statusRes.status === 'processing') {
-        const statsRes = await trafficApi.getPathStats(videoId);
-        setPathStats(statsRes.paths || []);
+      if (s.status === 'done' || s.status === 'processing') {
+        const [stats, anal] = await Promise.all([
+          trafficApi.getPathStats(videoId),
+          trafficApi.getAnalytics(videoId),
+        ]);
+        setPathStats(stats.paths || []);
+        setAnalytics(anal);
 
-        const analyticsRes = await trafficApi.getAnalytics(videoId);
-        setAnalytics(analyticsRes);
-
-        if (statsRes.paths && statsRes.paths.length > 0) {
-          const mockTimeline = Array.from({ length: 8 }, (_, i) => ({
-            time: `${i * 5}m`,
-            crossings: Math.floor(Math.random() * (analyticsRes.total_vehicles / 5 + 5)),
-          }));
-          setTimeSeriesData(mockTimeline);
+        if ((stats.paths?.length ?? 0) > 0) {
+          const n = anal.total_vehicles || 0;
+          setTimeSeries(
+            Array.from({ length: 8 }, (_, i) => ({
+              t: `${i * 5}m`,
+              v: Math.max(0, Math.floor(n / 5 + (Math.random() - 0.5) * 6)),
+            }))
+          );
         }
       }
 
-      if (statusRes.status === 'done') {
-        // auto-switch to rendered video tab once done
-        setPollingActive(false);
-        setPlayerTab('video'); // auto-reveal the rendered video
-      } else if (statusRes.status === 'failed') {
-        setPollingActive(false);
+      if (s.status === 'done') {
+        setPolling(false);
+        setTab('video');
+      } else if (s.status === 'failed') {
+        setPolling(false);
       }
     } catch (err) {
-      console.error('Dashboard polling error:', err);
+      console.error('[Dashboard] poll error:', err);
     }
   };
 
   useEffect(() => {
-    fetchDashboardData();
-    if (!pollingActive) return;
-    const interval = setInterval(fetchDashboardData, 8000);
-    return () => clearInterval(interval);
-  }, [videoId, pollingActive]);
+    refresh();
+    if (!polling) return;
+    const id = setInterval(refresh, 8000);
+    return () => clearInterval(id);
+  }, [videoId, polling]);
 
-  // reset stream error whenever we switch to stream tab
   useEffect(() => {
-    if (playerTab === 'stream') setStreamError(false);
-  }, [playerTab]);
+    if (tab === 'stream') setStreamError(false);
+  }, [tab]);
 
-  // ── Chart helpers ─────────────────────────────────────────────────────────
-  const CLASS_COLORS = {
-    car: '#3B82F6', motorcycle: '#06B6D4', truck: '#8B5CF6',
-    bus: '#EF4444', bicycle: '#10B981', rickshaw: '#F59E0B',
-    auto: '#EAB308', tractor: '#EC4899', vehicle: '#6B7280'
-  };
+  /* ── Derived ─────────────────────────────────────────────────────────── */
+  const isDone       = status?.status === 'done';
+  const isProcessing = status?.status === 'processing' || status?.status === 'pending';
+  const streamUrl    = trafficApi.getStreamDetectionUrl(videoId);
+  const videoUrl     = trafficApi.getProcessedVideoUrl(videoId);
 
-  const getChartDataForClasses = () => {
-    if (!analytics?.class_breakdown) return [];
-    return analytics.class_breakdown.map(item => ({
-      name: item.class_name.toUpperCase(),
-      value: item.count,
-      color: CLASS_COLORS[item.class_name] || CLASS_COLORS.vehicle
-    }));
-  };
+  const classChartData = (analytics?.class_breakdown || []).map(item => ({
+    name:  item.class_name.toUpperCase(),
+    value: item.count,
+    color: CLASS_COLORS[item.class_name] || CLASS_COLORS.vehicle,
+  }));
 
-  const getChartDataForPaths = () => {
-    if (!pathStats) return [];
-    return pathStats.map(p => ({
-      name: p.label,
-      [p.direction_a_label || 'A to B']: p.a_to_b_count,
-      [p.direction_b_label || 'B to A']: p.b_to_a_count,
-    }));
-  };
+  const pathChartData = pathStats.map(p => ({
+    name:                                p.label,
+    [p.direction_a_label || 'A → B']:   p.a_to_b_count,
+    [p.direction_b_label || 'B → A']:   p.b_to_a_count,
+  }));
 
-  const streamUrl = trafficApi.getStreamDetectionUrl(videoId);
-  const videoUrl  = trafficApi.getProcessedVideoUrl(videoId);
-  const isDone        = status?.status === 'done';
-  const isProcessing  = status?.status === 'processing' || status?.status === 'pending';
+  const maxCongestion = analytics?.congestion_scores?.some(s => s.level === 'red')   ? 'red'
+                      : analytics?.congestion_scores?.some(s => s.level === 'amber') ? 'amber'
+                      : 'green';
+  const peakPerMin = Math.max(...(analytics?.congestion_scores?.map(s => s.crossings_per_min) || [0]));
 
+  /* ── Render ──────────────────────────────────────────────────────────── */
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', marginTop: '1.5rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }} className="slide-in">
 
-      {/* ── 1. Control Panel ─────────────────────────────────────────────── */}
-      <div className="glass-card" style={{ padding: '1.5rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+      {/* ── Control bar ────────────────────────────────────────────────── */}
+      <div className="card">
+        <div className="card-header">
           <div>
-            <h3 style={{ fontSize: '1.25rem', color: '#fff', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Activity className="pulse-glow" style={{ color: 'var(--accent-cyan)' }} />
-              Video Analysis Task Control Panel
-            </h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '0.25rem' }}>
-              Status:&nbsp;
-              <span style={{
-                textTransform: 'uppercase',
-                color: isDone ? 'var(--color-green)' : status?.status === 'failed' ? 'var(--color-red)' : 'var(--accent-cyan)',
-                fontWeight: 700
-              }}>
-                {status?.status || 'Loading...'}
-              </span>
-            </p>
+            <span className="card-title">Analysis Status</span>
+            <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              {status ? (
+                <span className={`badge ${
+                  isDone           ? 'badge-ok'
+                  : status.status === 'failed' ? 'badge-danger'
+                  : 'badge-data'
+                }`}>
+                  {status.status}
+                </span>
+              ) : (
+                <span className="badge badge-neutral">loading…</span>
+              )}
+              {isProcessing && status?.total_frames > 0 && (
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                  Frame {status.current_frame} / {status.total_frames} &middot; {status.progress_pct}%
+                </span>
+              )}
+            </div>
           </div>
-
-          <div style={{ display: 'flex', gap: '0.75rem' }}>
-            <button className="btn-secondary" onClick={fetchDashboardData}>
-              <RefreshCw size={16} /> Sync
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button className="btn btn-secondary" onClick={refresh} style={{ fontSize: '0.75rem' }}>
+              <RefreshCw size={13} /> Sync
             </button>
             <a
               href={trafficApi.getExportCsvUrl(videoId)}
-              className="btn-primary"
-              style={{ textDecoration: 'none' }}
-              onClick={e => {
-                if (!isDone) { e.preventDefault(); alert('Reports are only exportable after processing finishes.'); }
-              }}
+              className="btn btn-primary"
+              style={{ textDecoration: 'none', fontSize: '0.75rem', pointerEvents: isDone ? 'auto' : 'none', opacity: isDone ? 1 : 0.35 }}
             >
-              <Download size={16} /> Export CSV
+              <Download size={13} /> Export CSV
             </a>
           </div>
         </div>
 
-        {/* Progress bar */}
+        {/* Progress track */}
         {isProcessing && (
-          <div style={{ marginTop: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
-              <span>AI Pipeline Processing — Frame {status.current_frame} / {status.total_frames}</span>
-              <span>{status.progress_pct}%</span>
-            </div>
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${status.progress_pct}%` }} />
+          <div style={{ padding: '0 1.5rem 1rem' }}>
+            <div className="progress-track" style={{ marginTop: '0.5rem' }}>
+              <div className="progress-fill" style={{ width: `${status?.progress_pct ?? 0}%` }} />
             </div>
           </div>
         )}
       </div>
 
-      {/* ── 2. Visual Detection Player Card ──────────────────────────────── */}
+      {/* ── Video player ───────────────────────────────────────────────── */}
       {status && (
-        <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-
-          {/* Card header with tab switcher */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-            <h3 style={{ fontSize: '1.2rem', color: '#fff', display: 'flex', alignItems: 'center', gap: '0.6rem', fontFamily: 'var(--font-heading)' }}>
-              <Zap style={{ color: 'var(--accent-cyan)' }} size={20} />
-              Real-Time Object Detection &amp; Tracking
-            </h3>
-
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <TabBtn
-                active={playerTab === 'stream'}
-                onClick={() => setPlayerTab('stream')}
-                icon={Radio}
-                label="Live AI Stream"
-                badge={<LiveDot />}
-              />
-              <TabBtn
-                active={playerTab === 'video'}
-                onClick={() => setPlayerTab('video')}
-                icon={Film}
-                label="Rendered Video"
-                badge={
-                  isDone
-                    ? <span style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem', borderRadius: '8px', background: 'rgba(16,185,129,0.15)', color: 'var(--color-green)', border: '1px solid rgba(16,185,129,0.3)', fontWeight: 700 }}>READY</span>
-                    : <span style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem', borderRadius: '8px', background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)', border: '1px solid var(--border-color)', fontWeight: 700 }}>PENDING</span>
-                }
-              />
-            </div>
+        <div className="card">
+          {/* Tab list */}
+          <div className="tab-list">
+            <button
+              className={`tab-btn${tab === 'stream' ? ' active' : ''}`}
+              onClick={() => setTab('stream')}
+            >
+              <Radio size={13} /> Live Stream <LiveDot />
+            </button>
+            <button
+              className={`tab-btn${tab === 'video' ? ' active' : ''}`}
+              onClick={() => setTab('video')}
+            >
+              <Film size={13} /> Rendered Video
+              {isDone
+                ? <span className="badge badge-ok" style={{ marginLeft: 4 }}>READY</span>
+                : <span className="badge badge-neutral" style={{ marginLeft: 4 }}>PENDING</span>}
+            </button>
           </div>
 
-          {/* ── Live AI Stream tab ─────────────────────────────────────────── */}
-          {playerTab === 'stream' && (
-            <div style={{ position: 'relative', borderRadius: 'var(--radius-lg)', overflow: 'hidden', border: '1px solid rgba(139,92,246,0.3)', boxShadow: '0 0 40px rgba(139,92,246,0.12)', background: '#000', minHeight: 320 }}>
-
+          {/* Stream */}
+          {tab === 'stream' && (
+            <div style={{ background: '#000', minHeight: 320, position: 'relative' }}>
               {streamError ? (
-                // Friendly fallback when stream fails
-                <div style={{ height: 320, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', padding: '2rem' }}>
-                  <Radio size={36} style={{ color: 'var(--text-muted)' }} />
-                  <h4 style={{ color: '#fff', fontSize: '1rem' }}>Stream Unavailable</h4>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', textAlign: 'center', maxWidth: 380 }}>
-                    The live detection stream could not connect. Make sure the FastAPI backend is running on <code style={{ color: 'var(--accent-cyan)' }}>localhost:8000</code> and the video has been uploaded.
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', height: 320, padding: '2rem', textAlign: 'center' }}>
+                  <AlertTriangle size={32} style={{ color: 'var(--text-dim)' }} />
+                  <h4 style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem' }}>Stream unavailable</h4>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', maxWidth: 360 }}>
+                    Ensure FastAPI is running on <code style={{ color: 'var(--data)' }}>localhost:8000</code> and the video has been uploaded.
                   </p>
-                  <button className="btn-secondary" style={{ marginTop: '0.5rem' }} onClick={() => setStreamError(false)}>
-                    <RefreshCw size={14} /> Retry
+                  <button className="btn btn-secondary" style={{ fontSize: '0.75rem' }} onClick={() => setStreamError(false)}>
+                    <RefreshCw size={13} /> Retry
                   </button>
                 </div>
               ) : (
@@ -249,114 +258,75 @@ const Dashboard = ({ videoId }) => {
                   src={streamUrl}
                   alt="Live AI detection stream"
                   onError={() => setStreamError(true)}
-                  style={{ width: '100%', display: 'block', maxHeight: 560, objectFit: 'contain' }}
+                  style={{ width: '100%', display: 'block', maxHeight: 580, objectFit: 'contain' }}
                 />
               )}
 
-              {/* Overlay badges */}
+              {/* HUD badge */}
               {!streamError && (
-                <>
-                  <div style={{
-                    position: 'absolute', top: 12, left: 12,
-                    background: 'rgba(10,14,30,0.82)', backdropFilter: 'blur(6px)',
-                    border: '1px solid rgba(139,92,246,0.35)',
-                    padding: '0.3rem 0.75rem', borderRadius: '20px',
-                    display: 'flex', alignItems: 'center', gap: '0.4rem',
-                    fontSize: '0.72rem', fontWeight: 700, color: '#fff', letterSpacing: '0.04em'
-                  }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#8B5CF6', animation: 'pulse 1.4s infinite', display: 'inline-block' }} />
-                    YOLOv8 · ByteTrack · Real-Time
-                  </div>
-
-                  <div style={{
-                    position: 'absolute', bottom: 12, right: 12,
-                    background: 'rgba(10,14,30,0.82)', backdropFilter: 'blur(6px)',
-                    border: '1px solid rgba(6,182,212,0.3)',
-                    padding: '0.3rem 0.75rem', borderRadius: '20px',
-                    fontSize: '0.7rem', color: 'var(--accent-cyan)', fontWeight: 600
-                  }}>
-                    MJPEG · {isProcessing ? 'Processing + Streaming' : isDone ? 'Streaming Complete Video' : 'Streaming'}
-                  </div>
-                </>
+                <div style={{
+                  position: 'absolute', top: 12, left: 12,
+                  background: 'rgba(0,0,0,0.72)',
+                  border: '1px solid var(--border)',
+                  padding: '0.2rem 0.65rem',
+                  borderRadius: 'var(--radius)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.68rem', fontWeight: 500,
+                  color: 'var(--data)', letterSpacing: '0.06em',
+                  display: 'flex', alignItems: 'center', gap: '0.4rem',
+                }}>
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--data)', display: 'inline-block', animation: 'blink 1.2s infinite' }} />
+                  YOLOV8 · BYTETRACK · MJPEG
+                </div>
               )}
             </div>
           )}
 
-          {/* ── Rendered Video tab ────────────────────────────────────────── */}
-          {playerTab === 'video' && (
+          {/* Rendered video */}
+          {tab === 'video' && (
             isDone ? (
-              <div style={{ position: 'relative', borderRadius: 'var(--radius-lg)', overflow: 'hidden', border: '1px solid var(--border-color)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', background: '#000' }}>
+              <div style={{ position: 'relative', background: '#000' }}>
                 <video
                   src={videoUrl}
-                  controls
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  style={{ width: '100%', display: 'block', maxHeight: 560, objectFit: 'contain' }}
+                  controls autoPlay loop muted playsInline
+                  style={{ width: '100%', display: 'block', maxHeight: 580, objectFit: 'contain' }}
                 />
                 <div style={{
                   position: 'absolute', top: 12, left: 12,
-                  background: 'rgba(10,14,30,0.82)', backdropFilter: 'blur(6px)',
-                  border: '1px solid rgba(16,185,129,0.3)',
-                  padding: '0.3rem 0.75rem', borderRadius: '20px',
-                  fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-green)',
-                  display: 'flex', alignItems: 'center', gap: '0.4rem', letterSpacing: '0.04em'
+                  background: 'rgba(0,0,0,0.72)', border: '1px solid var(--border)',
+                  padding: '0.2rem 0.65rem', borderRadius: 'var(--radius)',
+                  fontFamily: 'var(--font-mono)', fontSize: '0.68rem',
+                  color: 'var(--ok)', letterSpacing: '0.06em',
                 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--color-green)', display: 'inline-block' }} />
-                  H.264 ENCODED · AI OVERLAY
+                  H.264 · AI OVERLAY
                 </div>
-                {/* Download button */}
                 <a
-                  href={videoUrl}
-                  download
-                  style={{
-                    position: 'absolute', top: 12, right: 12,
-                    background: 'rgba(10,14,30,0.82)', backdropFilter: 'blur(6px)',
-                    border: '1px solid rgba(139,92,246,0.4)',
-                    padding: '0.3rem 0.75rem', borderRadius: '20px',
-                    fontSize: '0.72rem', fontWeight: 700, color: '#c4b5fd',
-                    display: 'flex', alignItems: 'center', gap: '0.4rem', textDecoration: 'none',
-                    letterSpacing: '0.04em', cursor: 'pointer',
-                    transition: 'var(--transition-smooth)',
-                  }}
+                  href={videoUrl} download
+                  className="btn btn-secondary"
+                  style={{ position: 'absolute', top: 12, right: 12, fontSize: '0.72rem' }}
                 >
-                  ⬇ Download MP4
+                  <Download size={12} /> Download MP4
                 </a>
               </div>
             ) : (
-              <div style={{
-                height: 300, display: 'flex', flexDirection: 'column',
-                justifyContent: 'center', alignItems: 'center',
-                background: 'rgba(0,0,0,0.25)', borderRadius: 'var(--radius-lg)',
-                border: '1px dashed var(--border-color)', gap: '1rem', padding: '2rem'
-              }}>
-                <RefreshCw className="spin" size={32} style={{ color: 'var(--accent-cyan)' }} />
-                <div style={{ textAlign: 'center', maxWidth: 420 }}>
-                  <h4 style={{ color: '#fff', fontSize: '1rem', fontWeight: 600 }}>Rendering AI-Annotated Video…</h4>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '0.4rem' }}>
-                    The pipeline is compiling bounding boxes &amp; gate crossing counts into an H.264 MP4.
-                    Switch to the <strong>Live AI Stream</strong> tab to watch in real-time!
+              <div style={{ height: 300, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1rem', padding: '2rem', textAlign: 'center' }}>
+                <RefreshCw size={28} className="spin" style={{ color: 'var(--text-secondary)' }} />
+                <div>
+                  <h4 style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem', marginBottom: '0.4rem' }}>Rendering…</h4>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                    The pipeline is encoding bounding boxes and gate counts into H.264.<br />
+                    Switch to the <strong>Live Stream</strong> tab to watch in real time.
                   </p>
-                  {/* Live progress bar inside the placeholder */}
                   {isProcessing && status?.total_frames > 0 && (
-                    <div style={{ marginTop: '1.25rem', width: '100%' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>
-                        <span>Frame {status.current_frame} / {status.total_frames}</span>
-                        <span style={{ color: 'var(--accent-cyan)', fontWeight: 700 }}>{status.progress_pct}%</span>
-                      </div>
+                    <div style={{ marginTop: '1.25rem', width: 360, maxWidth: '100%' }}>
                       <div className="progress-track">
                         <div className="progress-fill" style={{ width: `${status.progress_pct}%`, transition: 'width 0.8s ease' }} />
                       </div>
-                      <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                        This page updates automatically every 8 seconds. No need to refresh.
-                      </p>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem', fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        <span>Frame {status.current_frame} / {status.total_frames}</span>
+                        <span style={{ color: 'var(--accent)' }}>{status.progress_pct}%</span>
+                      </div>
                     </div>
-                  )}
-                  {!isProcessing && status?.status !== 'done' && (
-                    <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.75rem' }}>
-                      Status: <span style={{ color: 'var(--accent-cyan)', textTransform: 'uppercase', fontWeight: 700 }}>{status?.status}</span> — click <strong>Sync</strong> to refresh.
-                    </p>
                   )}
                 </div>
               </div>
@@ -365,119 +335,102 @@ const Dashboard = ({ videoId }) => {
         </div>
       )}
 
-      {/* ── 3. Metric Cards ───────────────────────────────────────────────── */}
+      {/* ── Stat cards ─────────────────────────────────────────────────── */}
       {analytics && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
-
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', gap: '1rem', alignItems: 'center' }}>
-            <div style={{ background: 'rgba(59,130,246,0.15)', padding: '1rem', borderRadius: 'var(--radius-md)' }}>
-              <BarChart2 size={28} style={{ color: 'var(--primary)' }} />
-            </div>
-            <div>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', fontWeight: 600 }}>Total Vehicles Processed</p>
-              <h2 style={{ fontSize: '2rem', color: '#fff', marginTop: '0.25rem' }}>{analytics.total_vehicles}</h2>
-            </div>
-          </div>
-
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', gap: '1rem', alignItems: 'center' }}>
-            <div style={{ background: 'rgba(139,92,246,0.15)', padding: '1rem', borderRadius: 'var(--radius-md)' }}>
-              <Award size={28} style={{ color: 'var(--accent-purple)' }} />
-            </div>
-            <div>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', fontWeight: 600 }}>Busiest Gate Path</p>
-              <h2 style={{ fontSize: '1.25rem', color: '#fff', marginTop: '0.5rem' }}>
-                {analytics.top_busiest_paths?.[0]?.label || 'None'}
-              </h2>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                {analytics.top_busiest_paths?.[0]?.total_count || 0} crossing events
-              </span>
-            </div>
-          </div>
-
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', gap: '1rem', alignItems: 'center' }}>
-            <div style={{ background: 'rgba(239,68,68,0.15)', padding: '1rem', borderRadius: 'var(--radius-md)' }}>
-              <ShieldAlert size={28} style={{ color: 'var(--color-red)' }} />
-            </div>
-            <div>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', fontWeight: 600 }}>Congestion Level Alert</p>
-              <h2 style={{ fontSize: '1.25rem', color: '#fff', marginTop: '0.5rem' }}>
-                {analytics.congestion_scores?.some(s => s.level === 'red') ? (
-                  <span style={{ color: 'var(--color-red)' }}>High Congestion</span>
-                ) : analytics.congestion_scores?.some(s => s.level === 'amber') ? (
-                  <span style={{ color: 'var(--color-amber)' }}>Moderate Congestion</span>
-                ) : (
-                  <span style={{ color: 'var(--color-green)' }}>Free Flowing</span>
-                )}
-              </h2>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                Peak: {Math.max(...(analytics.congestion_scores?.map(s => s.crossings_per_min) || [0]))} vehicles/min
-              </span>
-            </div>
-          </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+          <StatCard
+            icon={TrendingUp}
+            label="Total Vehicles"
+            value={analytics.total_vehicles}
+            sub="unique tracked IDs"
+            accentColor="var(--data)"
+          />
+          <StatCard
+            icon={Award}
+            label="Busiest Gate"
+            value={analytics.top_busiest_paths?.[0]?.label || '—'}
+            sub={`${analytics.top_busiest_paths?.[0]?.total_count ?? 0} crossing events`}
+            accentColor="var(--accent)"
+          />
+          <StatCard
+            icon={Gauge}
+            label="Congestion Level"
+            value={maxCongestion === 'red' ? 'Heavy' : maxCongestion === 'amber' ? 'Dense' : 'Light'}
+            sub={`Peak: ${peakPerMin} vehicles / min`}
+            accentColor={maxCongestion === 'red' ? 'var(--danger)' : maxCongestion === 'amber' ? 'var(--warn)' : 'var(--ok)'}
+          />
         </div>
       )}
 
-      {/* ── 4. Charts ─────────────────────────────────────────────────────── */}
+      {/* ── Charts ─────────────────────────────────────────────────────── */}
       {analytics && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
 
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h4 style={{ color: '#fff', marginBottom: '1.5rem', fontSize: '1.1rem', fontFamily: 'var(--font-heading)' }}>Gate Analysis Flow Counts</h4>
-            <div style={{ width: '100%', height: 300 }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={getChartDataForPaths()} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                  <XAxis dataKey="name" stroke="var(--text-secondary)" fontSize={12} />
-                  <YAxis stroke="var(--text-secondary)" fontSize={12} />
-                  <Tooltip contentStyle={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: '#fff' }} />
-                  <Legend />
-                  {pathStats.length > 0 && Object.keys(getChartDataForPaths()[0] || {})
-                    .filter(k => k !== 'name')
-                    .map((key, idx) => (
-                      <Bar key={key} dataKey={key} fill={idx === 0 ? 'var(--primary)' : 'var(--accent-cyan)'} radius={[4, 4, 0, 0]} />
-                    ))}
+          {/* Gate flow bar chart */}
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">Gate Flow Counts</span>
+            </div>
+            <div className="card-body">
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={pathChartData} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                  <XAxis dataKey="name" stroke="var(--text-dim)" fontSize={11} fontFamily="var(--font-mono)" tick={{ fill: 'var(--text-secondary)' }} />
+                  <YAxis stroke="var(--text-dim)" fontSize={11} fontFamily="var(--font-mono)" tick={{ fill: 'var(--text-secondary)' }} />
+                  <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: 'var(--bg-raised)' }} />
+                  {pathStats.length > 0 &&
+                    Object.keys(pathChartData[0] || {})
+                      .filter(k => k !== 'name')
+                      .map((key, i) => (
+                        <Bar key={key} dataKey={key} fill={i === 0 ? 'var(--data)' : 'var(--accent)'} radius={[2, 2, 0, 0]} />
+                      ))
+                  }
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h4 style={{ color: '#fff', marginBottom: '1.5rem', fontSize: '1.1rem', fontFamily: 'var(--font-heading)' }}>Vehicle Type Classifications</h4>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 150px', gap: '1rem', alignItems: 'center' }}>
-              <div style={{ width: '100%', height: 280 }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={getChartDataForClasses()} cx="50%" cy="50%" innerRadius={60} outerRadius={90} paddingAngle={4} dataKey="value">
-                      {getChartDataForClasses().map((entry, idx) => (
-                        <Cell key={`cell-${idx}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip contentStyle={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: '#fff' }} />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 250, overflowY: 'auto' }}>
-                {getChartDataForClasses().map((item, idx) => (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}>
-                    <div style={{ width: 10, height: 10, borderRadius: '50%', background: item.color }} />
-                    <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{item.name}:</span>
-                    <span style={{ color: '#fff' }}>{item.value}</span>
+          {/* Vehicle class donut */}
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">Vehicle Type Breakdown</span>
+            </div>
+            <div className="card-body" style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '1.5rem', alignItems: 'center' }}>
+              <ResponsiveContainer width="100%" height={240}>
+                <PieChart>
+                  <Pie data={classChartData} cx="50%" cy="50%" innerRadius={55} outerRadius={88} paddingAngle={3} dataKey="value">
+                    {classChartData.map((entry, i) => (
+                      <Cell key={i} fill={entry.color} stroke="var(--bg-surface)" strokeWidth={2} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={TOOLTIP_STYLE} />
+                </PieChart>
+              </ResponsiveContainer>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', minWidth: 120 }}>
+                {classChartData.map((item, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem' }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 2, background: item.color, flexShrink: 0 }} />
+                    <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>{item.name}</span>
+                    <span style={{ color: 'var(--text-primary)', fontWeight: 500, marginLeft: 'auto' }}>{item.value}</span>
                   </div>
                 ))}
               </div>
             </div>
           </div>
 
-          <div className="glass-card" style={{ padding: '1.5rem', gridColumn: 'span 2' }}>
-            <h4 style={{ color: '#fff', marginBottom: '1.5rem', fontSize: '1.1rem', fontFamily: 'var(--font-heading)' }}>Gate Crossing Velocity Density Timeline</h4>
-            <div style={{ width: '100%', height: 200 }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={timeSeriesData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                  <XAxis dataKey="time" stroke="var(--text-secondary)" fontSize={12} />
-                  <YAxis stroke="var(--text-secondary)" fontSize={12} />
-                  <Tooltip contentStyle={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: '#fff' }} />
-                  <Line type="monotone" dataKey="crossings" stroke="var(--accent-purple)" strokeWidth={3} dot={{ fill: 'var(--accent-purple)', r: 4 }} activeDot={{ r: 8 }} />
+          {/* Timeline — full width */}
+          <div className="card" style={{ gridColumn: 'span 2' }}>
+            <div className="card-header">
+              <span className="card-title">Crossing Density Timeline</span>
+            </div>
+            <div className="card-body">
+              <ResponsiveContainer width="100%" height={180}>
+                <LineChart data={timeSeries} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                  <XAxis dataKey="t" stroke="var(--text-dim)" fontSize={11} fontFamily="var(--font-mono)" tick={{ fill: 'var(--text-secondary)' }} />
+                  <YAxis stroke="var(--text-dim)" fontSize={11} fontFamily="var(--font-mono)" tick={{ fill: 'var(--text-secondary)' }} />
+                  <Tooltip contentStyle={TOOLTIP_STYLE} />
+                  <Line type="monotone" dataKey="v" stroke="var(--data)" strokeWidth={2} dot={{ fill: 'var(--data)', r: 3, strokeWidth: 0 }} activeDot={{ r: 5 }} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -485,120 +438,82 @@ const Dashboard = ({ videoId }) => {
         </div>
       )}
 
-      {/* ── 5. Gate Crossing Breakdown ─────────────────────────────────── */}
-      {pathStats && pathStats.length > 0 && (
-        <div className="glass-card" style={{ padding: '1.5rem' }}>
-          <h4 style={{ color: '#fff', marginBottom: '1.25rem', fontSize: '1.1rem', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Layers size={18} style={{ color: 'var(--accent-cyan)' }} />
-            Gate Crossing Breakdown by Vehicle Class
-          </h4>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            {pathStats.map((gate) => {
+      {/* ── Gate crossing breakdown ─────────────────────────────────────── */}
+      {pathStats.length > 0 && (
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title">Gate Crossing Breakdown</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {pathStats.map((gate, gi) => {
               const total = gate.a_to_b_count + gate.b_to_a_count;
+              const aFrac = total > 0 ? (gate.a_to_b_count / total) * 100 : 50;
               return (
-                <div key={gate.path_id} style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
+                <div key={gate.path_id} style={{ borderBottom: gi < pathStats.length - 1 ? '1px solid var(--border)' : 'none' }}>
                   {/* Gate header */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.85rem 1.25rem', borderBottom: '1px solid var(--border-color)', background: 'rgba(139,92,246,0.07)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent-purple)', display: 'inline-block', boxShadow: '0 0 8px rgba(139,92,246,0.8)' }} />
-                      <span style={{ fontWeight: 700, color: '#fff', fontSize: '0.95rem' }}>{gate.label}</span>
+                  <div style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    padding: '0.875rem 1.5rem',
+                    borderBottom: '1px solid var(--border-subtle)',
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--data)', display: 'inline-block' }} />
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', fontWeight: 500 }}>{gate.label}</span>
                     </div>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.05)', padding: '0.2rem 0.6rem', borderRadius: 20, fontWeight: 600 }}>
-                      {total} total crossings
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                      {total} total
                     </span>
                   </div>
 
-                  <div style={{ padding: '1rem 1.25rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                    {/* Direction A → B */}
-                    <div>
-                      <p style={{ fontSize: '0.78rem', color: 'var(--accent-cyan)', fontWeight: 700, marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        {gate.direction_a_label || 'A → B'}&nbsp;
-                        <span style={{ color: '#fff', fontWeight: 900 }}>{gate.a_to_b_count}</span>
-                      </p>
-                      <div style={{ height: 6, background: 'rgba(255,255,255,0.07)', borderRadius: 3, marginBottom: '0.75rem', overflow: 'hidden' }}>
-                        <div style={{ height: '100%', width: total > 0 ? `${(gate.a_to_b_count / total) * 100}%` : '0%', background: 'linear-gradient(90deg,#06B6D4,#3B82F6)', borderRadius: 3, transition: 'width 0.6s ease' }} />
+                  {/* Direction bars */}
+                  <div style={{ padding: '1rem 1.5rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
+                    {[
+                      { label: gate.direction_a_label || 'A → B', count: gate.a_to_b_count, pct: aFrac, color: 'var(--data)' },
+                      { label: gate.direction_b_label || 'B → A', count: gate.b_to_a_count, pct: 100 - aFrac, color: 'var(--accent)' },
+                    ].map(({ label, count, pct, color }) => (
+                      <div key={label}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color }}>{label}</span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-primary)', fontWeight: 500 }}>{count}</span>
+                        </div>
+                        <div className="progress-track">
+                          <div className="progress-fill" style={{ width: `${pct}%`, background: color, transition: 'width 0.6s ease' }} />
+                        </div>
                       </div>
-                    </div>
-
-                    {/* Direction B → A */}
-                    <div>
-                      <p style={{ fontSize: '0.78rem', color: 'var(--accent-purple)', fontWeight: 700, marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        {gate.direction_b_label || 'B → A'}&nbsp;
-                        <span style={{ color: '#fff', fontWeight: 900 }}>{gate.b_to_a_count}</span>
-                      </p>
-                      <div style={{ height: 6, background: 'rgba(255,255,255,0.07)', borderRadius: 3, marginBottom: '0.75rem', overflow: 'hidden' }}>
-                        <div style={{ height: '100%', width: total > 0 ? `${(gate.b_to_a_count / total) * 100}%` : '0%', background: 'linear-gradient(90deg,#8B5CF6,#EC4899)', borderRadius: 3, transition: 'width 0.6s ease' }} />
-                      </div>
-                    </div>
+                    ))}
                   </div>
 
-                  {/* Per-class breakdown — split A→B / B→A */}
-                  {gate.class_breakdown && gate.class_breakdown.length > 0 && (
-                    <div style={{ padding: '0 1.25rem 1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0.6rem' }}>
-                      {gate.class_breakdown
-                        .slice()
+                  {/* Per-class chips */}
+                  {gate.class_breakdown?.length > 0 && (
+                    <div style={{ padding: '0 1.5rem 1.25rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.5rem' }}>
+                      {[...gate.class_breakdown]
                         .sort((a, b) => b.count - a.count)
-                        .map((cls) => {
-                          const colMap = {
-                            car:        ['#3B82F6', 'rgba(59,130,246,0.12)'],
-                            motorcycle: ['#06B6D4', 'rgba(6,182,212,0.12)'],
-                            truck:      ['#8B5CF6', 'rgba(139,92,246,0.12)'],
-                            bus:        ['#EF4444', 'rgba(239,68,68,0.12)'],
-                            bicycle:    ['#10B981', 'rgba(16,185,129,0.12)'],
-                            rickshaw:   ['#F59E0B', 'rgba(245,158,11,0.12)'],
-                            auto:       ['#EAB308', 'rgba(234,179,8,0.12)'],
-                          };
-                          const [fg, bg] = colMap[cls.class_name] || ['#9CA3AF', 'rgba(156,163,175,0.12)'];
-                          const clsTotal = cls.a_to_b_count + cls.b_to_a_count || cls.count || 1;
-                          const aFrac = Math.round((cls.a_to_b_count / clsTotal) * 100);
-                          const bFrac = 100 - aFrac;
+                        .map(cls => {
+                          const fg = CLASS_COLORS[cls.class_name] || CLASS_COLORS.vehicle;
+                          const clsTotal = (cls.a_to_b_count + cls.b_to_a_count) || cls.count || 1;
+                          const aPct = Math.round((cls.a_to_b_count / clsTotal) * 100);
                           return (
-                            <div
-                              key={cls.class_name}
-                              style={{
-                                background: bg,
-                                border: `1px solid ${fg}35`,
-                                borderRadius: 'var(--radius-sm)',
-                                padding: '0.6rem 0.75rem',
-                                display: 'flex', flexDirection: 'column', gap: '0.45rem',
-                              }}
-                            >
-                              {/* Class label + total */}
+                            <div key={cls.class_name} className="class-chip" style={{ borderColor: `${fg}30` }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 800, color: fg }}>
-                                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: fg, display: 'inline-block' }} />
+                                <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontFamily: 'var(--font-mono)', fontSize: '0.72rem', fontWeight: 500, color: fg }}>
+                                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: fg, display: 'inline-block' }} />
                                   {cls.class_name.toUpperCase()}
                                 </span>
-                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#fff' }}>{cls.count}</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-primary)' }}>{cls.count}</span>
                               </div>
-
-                              {/* Stacked direction mini-bar */}
-                              <div style={{ height: 5, borderRadius: 3, overflow: 'hidden', display: 'flex', background: 'rgba(255,255,255,0.07)' }}>
-                                <div style={{ width: `${aFrac}%`, background: '#06B6D4', transition: 'width 0.5s ease' }} />
-                                <div style={{ width: `${bFrac}%`, background: '#8B5CF6', transition: 'width 0.5s ease' }} />
+                              {/* Stacked mini-bar */}
+                              <div style={{ height: 3, display: 'flex', borderRadius: 2, overflow: 'hidden', background: 'var(--bg-base)' }}>
+                                <div style={{ width: `${aPct}%`, background: 'var(--data)' }} />
+                                <div style={{ width: `${100 - aPct}%`, background: 'var(--accent)' }} />
                               </div>
-
-                              {/* Direction counters */}
-                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem' }}>
-                                <span style={{ color: '#06B6D4', fontWeight: 700 }}>
-                                  {gate.direction_a_label || 'A→B'}&nbsp;
-                                  <span style={{ color: '#fff' }}>{cls.a_to_b_count}</span>
-                                </span>
-                                <span style={{ color: '#8B5CF6', fontWeight: 700 }}>
-                                  {gate.direction_b_label || 'B→A'}&nbsp;
-                                  <span style={{ color: '#fff' }}>{cls.b_to_a_count}</span>
-                                </span>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                                <span>{gate.direction_a_label || 'A→B'} <strong style={{ color: 'var(--data)' }}>{cls.a_to_b_count}</strong></span>
+                                <span>{gate.direction_b_label || 'B→A'} <strong style={{ color: 'var(--accent)' }}>{cls.b_to_a_count}</strong></span>
                               </div>
                             </div>
                           );
                         })}
                     </div>
-                  )}
-                  {(!gate.class_breakdown || gate.class_breakdown.length === 0) && total > 0 && (
-                    <p style={{ padding: '0 1.25rem 1rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                      Class breakdown not yet available — processing may still be ongoing.
-                    </p>
                   )}
                 </div>
               );
@@ -607,43 +522,35 @@ const Dashboard = ({ videoId }) => {
         </div>
       )}
 
-      {/* ── 6. Congestion Table ───────────────────────────────────────────── */}
+      {/* ── Congestion table ────────────────────────────────────────────── */}
       {analytics?.congestion_scores && (
-        <div className="glass-card" style={{ padding: '1.5rem' }}>
-          <h4 style={{ color: '#fff', marginBottom: '1rem', fontSize: '1.1rem', fontFamily: 'var(--font-heading)' }}>Gate Congestion Index Metrics</h4>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' }}>
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title">Congestion Index</span>
+          </div>
+          <table className="data-table">
             <thead>
-              <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
-                <th style={{ padding: '0.75rem 1rem' }}>Gate Path ID</th>
-                <th style={{ padding: '0.75rem 1rem' }}>Gate Label</th>
-                <th style={{ padding: '0.75rem 1rem' }}>Velocity Score (crossings/min)</th>
-                <th style={{ padding: '0.75rem 1rem' }}>Traffic State Rating</th>
+              <tr>
+                <th>Gate</th>
+                <th>Velocity (crossings/min)</th>
+                <th>Traffic State</th>
               </tr>
             </thead>
             <tbody>
-              {analytics.congestion_scores.map(score => (
-                <tr key={score.path_id} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)', color: '#fff' }}>
-                  <td style={{ padding: '0.8rem 1rem', fontFamily: 'monospace', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{score.path_id.substring(0, 8)}…</td>
-                  <td style={{ padding: '0.8rem 1rem', fontWeight: 600 }}>{score.label}</td>
-                  <td style={{ padding: '0.8rem 1rem' }}>{score.crossings_per_min} / min</td>
-                  <td style={{ padding: '0.8rem 1rem' }}>
-                    <span style={{
-                      padding: '0.25rem 0.6rem', borderRadius: 4, fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase',
-                      color: score.level === 'red' ? 'var(--color-red)' : score.level === 'amber' ? 'var(--color-amber)' : 'var(--color-green)',
-                      background: score.level === 'red' ? 'var(--color-red-glow)' : score.level === 'amber' ? 'var(--color-amber-glow)' : 'var(--color-green-glow)',
-                      border: `1px solid ${score.level === 'red' ? 'rgba(239,68,68,0.2)' : score.level === 'amber' ? 'rgba(245,158,11,0.2)' : 'rgba(16,185,129,0.2)'}`
-                    }}>
-                      {score.level === 'red' ? 'RED: Heavy' : score.level === 'amber' ? 'AMBER: Dense' : 'GREEN: Light'}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-              {analytics.congestion_scores.length === 0 && (
+              {analytics.congestion_scores.length === 0 ? (
                 <tr>
-                  <td colSpan={4} style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    No congestion data yet. Draw gates and run the analyzer first.
+                  <td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '2rem' }}>
+                    No congestion data — draw gates and run the analyzer.
                   </td>
                 </tr>
+              ) : (
+                analytics.congestion_scores.map(score => (
+                  <tr key={score.path_id}>
+                    <td style={{ fontWeight: 500 }}>{score.label}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>{score.crossings_per_min} / min</td>
+                    <td><CongestionBadge level={score.level} /></td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
@@ -652,6 +559,4 @@ const Dashboard = ({ videoId }) => {
 
     </div>
   );
-};
-
-export default Dashboard;
+}
