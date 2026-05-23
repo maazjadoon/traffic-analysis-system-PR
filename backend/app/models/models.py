@@ -1,6 +1,6 @@
 import uuid
 from sqlalchemy import (
-    Column, String, Integer, Float, ForeignKey, DateTime, BigInteger, Enum as SQLEnum, UniqueConstraint
+    Column, String, Integer, Float, ForeignKey, DateTime, BigInteger, Enum as SQLEnum, UniqueConstraint, Boolean
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
@@ -23,6 +23,12 @@ class Video(Base):
     frame_count = Column(Integer, nullable=True)
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
     processed_at = Column(DateTime(timezone=True), nullable=True)
+    
+    # Custom Processing & Ingestion Settings
+    is_live = Column(Boolean, default=False, nullable=False)
+    model_size = Column(Integer, default=640, nullable=False)
+    confidence_threshold = Column(Float, default=0.45, nullable=False)
+    frame_skip = Column(Boolean, default=True, nullable=False)
 
     paths = relationship("DrawnPath", back_populates="video", cascade="all, delete-orphan")
     vehicles = relationship("Vehicle", back_populates="video", cascade="all, delete-orphan")
@@ -37,6 +43,7 @@ class DrawnPath(Base):
     coordinates = Column(JSONB, nullable=False)  # Array of {x, y}
     direction_a_label = Column(String(100), nullable=False)
     direction_b_label = Column(String(100), nullable=False)
+    is_polygon = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     video = relationship("Video", back_populates="paths")

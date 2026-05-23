@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import Base, engine
 from app.api.routes.analytics import router as analytics_router
@@ -31,6 +32,15 @@ async def startup_event():
         # Import models so Base metadata is aware of tables
         from app.models.models import Video, DrawnPath, Vehicle, Trajectory, PathCrossing, PathFlow
         await conn.run_sync(Base.metadata.create_all)
+        
+        # Run dynamic column migrations for existing PostgreSQL tables
+        print("[FastAPI] Bootstrap: Checking and running column migrations...")
+        await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_live BOOLEAN DEFAULT FALSE;"))
+        await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS model_size INTEGER DEFAULT 640;"))
+        await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS confidence_threshold DOUBLE PRECISION DEFAULT 0.45;"))
+        await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS frame_skip BOOLEAN DEFAULT TRUE;"))
+        await conn.execute(text("ALTER TABLE drawn_paths ADD COLUMN IF NOT EXISTS is_polygon BOOLEAN DEFAULT FALSE;"))
+        
     print("[FastAPI] Bootstrap: Database tables ready.")
 
 @app.get("/")

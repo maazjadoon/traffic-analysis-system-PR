@@ -7,16 +7,18 @@ import { useApp } from '../../context/AppContext';
 import { trafficApi } from '../../services/api';
 import {
   Download, RefreshCw, Radio, Film, AlertTriangle,
-  TrendingUp, Gauge, Award,
+  TrendingUp, Gauge, Award, Check
 } from 'lucide-react';
 
-/* ─── Chart palette — NO purple/indigo ──────────────────────────────────── */
+/* ─── Chart palette — Sleek cyber design ──────────────────────────────────── */
 const CLASS_COLORS = {
   car:        '#00e5ff',
   motorcycle: '#e8ff47',
   truck:      '#ff6b35',
   bus:        '#ff3b3b',
   bicycle:    '#00e676',
+  pedestrian: '#e040fb',
+  taxi:       '#ffeb3b',
   rickshaw:   '#ffb800',
   auto:       '#f0a500',
   tractor:    '#a0cfff',
@@ -93,6 +95,23 @@ export default function Dashboard() {
   const [streamError,  setStreamError]  = useState(false);
   const imgRef = useRef(null);
 
+  // Active Classes Filtering Checklist
+  const [activeClasses, setActiveClasses] = useState(new Set(['car', 'truck', 'taxi', 'motorcycle', 'bicycle', 'pedestrian']));
+
+  const toggleClass = (clsId) => {
+    setActiveClasses(prev => {
+      const next = new Set(prev);
+      if (next.has(clsId)) {
+        if (next.size > 1) { // keep at least one active
+          next.delete(clsId);
+        }
+      } else {
+        next.add(clsId);
+      }
+      return next;
+    });
+  };
+
   /* ── Data fetch ─────────────────────────────────────────────────────── */
   const refresh = async () => {
     if (!videoId) return;
@@ -144,14 +163,36 @@ export default function Dashboard() {
   /* ── Derived ─────────────────────────────────────────────────────────── */
   const isDone       = status?.status === 'done';
   const isProcessing = status?.status === 'processing' || status?.status === 'pending';
-  const streamUrl    = trafficApi.getStreamDetectionUrl(videoId);
+
+  // Construct Dynamic Stream URLs with Exclusions
+  const excludedList = ['car', 'truck', 'taxi', 'motorcycle', 'bicycle', 'pedestrian']
+    .filter(cls => !activeClasses.has(cls));
+  const excludedParam = excludedList.length > 0 ? `&excluded_classes=${excludedList.join(',')}` : '';
+  const baseStreamUrl = trafficApi.getStreamDetectionUrl(videoId);
+  
+  const streamUrl    = excludedList.length > 0 
+    ? `${baseStreamUrl}?excluded_classes=${excludedList.join(',')}` 
+    : baseStreamUrl;
+
   const videoUrl     = trafficApi.getProcessedVideoUrl(videoId);
 
-  const classChartData = (analytics?.class_breakdown || []).map(item => ({
-    name:  item.class_name.toUpperCase(),
-    value: item.count,
-    color: CLASS_COLORS[item.class_name] || CLASS_COLORS.vehicle,
-  }));
+  // Dynamic filter breakdown
+  const classChartData = (analytics?.class_breakdown || [])
+    .map(item => {
+      let name = item.class_name.toLowerCase();
+      if (name === 'person') name = 'pedestrian';
+      else if (name === 'motorbike') name = 'motorcycle';
+      
+      return {
+        name:  item.class_name.toUpperCase(),
+        value: item.count,
+        color: CLASS_COLORS[name] || CLASS_COLORS.vehicle,
+        key: name
+      };
+    })
+    .filter(item => activeClasses.has(item.key));
+
+  const filteredTotal = classChartData.reduce((sum, item) => sum + item.value, 0);
 
   const pathChartData = pathStats.map(p => ({
     name:                                p.label,
@@ -198,10 +239,17 @@ export default function Dashboard() {
             </button>
             <a
               href={trafficApi.getExportCsvUrl(videoId)}
-              className="btn btn-primary"
+              className="btn btn-secondary"
               style={{ textDecoration: 'none', fontSize: '0.75rem', pointerEvents: isDone ? 'auto' : 'none', opacity: isDone ? 1 : 0.35 }}
             >
               <Download size={13} /> Export CSV
+            </a>
+            <a
+              href={trafficApi.getExportExcelUrl(videoId)}
+              className="btn btn-primary"
+              style={{ textDecoration: 'none', fontSize: '0.75rem', pointerEvents: isDone ? 'auto' : 'none', opacity: isDone ? 1 : 0.35 }}
+            >
+              <Download size={13} /> Export Excel (15-min Tabs)
             </a>
           </div>
         </div>
@@ -215,6 +263,55 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+
+      {/* ── Dynamic Class Filtering checklist panel ─────────────────────── */}
+      {analytics && (
+        <div className="card" style={{ padding: '1.25rem 1.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.8rem' }}>
+            <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', letterSpacing: '0.04em' }}>
+              DYNAMIC DETECTIONS FILTER
+            </span>
+            <span className="badge badge-neutral" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>Check/uncheck classes to dynamically update overlay & charts</span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
+            {[
+              { id: 'car', label: 'Cars', color: CLASS_COLORS.car },
+              { id: 'truck', label: 'Trucks', color: CLASS_COLORS.truck },
+              { id: 'taxi', label: 'Taxis', color: CLASS_COLORS.taxi },
+              { id: 'motorcycle', label: 'Motorbikes', color: CLASS_COLORS.motorcycle },
+              { id: 'bicycle', label: 'Bicycles', color: CLASS_COLORS.bicycle },
+              { id: 'pedestrian', label: 'Pedestrians', color: CLASS_COLORS.pedestrian },
+            ].map(cls => {
+              const active = activeClasses.has(cls.id);
+              return (
+                <button
+                  key={cls.id}
+                  onClick={() => toggleClass(cls.id)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    padding: '0.4rem 0.8rem',
+                    borderRadius: 'var(--radius)',
+                    border: active ? `1px solid ${cls.color}` : '1px solid var(--border)',
+                    background: active ? `${cls.color}15` : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.72rem',
+                    fontWeight: active ? 600 : 400,
+                    cursor: 'pointer',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: cls.color, display: 'inline-block', opacity: active ? 1 : 0.4 }} />
+                  {cls.label}
+                  {active && <Check size={11} style={{ marginLeft: 2, color: cls.color }} />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* ── Video player ───────────────────────────────────────────────── */}
       {status && (
@@ -341,8 +438,8 @@ export default function Dashboard() {
           <StatCard
             icon={TrendingUp}
             label="Total Vehicles"
-            value={analytics.total_vehicles}
-            sub="unique tracked IDs"
+            value={filteredTotal}
+            sub="filtered unique tracked IDs"
             accentColor="var(--data)"
           />
           <StatCard
@@ -487,6 +584,12 @@ export default function Dashboard() {
                   {gate.class_breakdown?.length > 0 && (
                     <div style={{ padding: '0 1.5rem 1.25rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.5rem' }}>
                       {[...gate.class_breakdown]
+                        .filter(cls => {
+                          let name = cls.class_name.toLowerCase();
+                          if (name === 'person') name = 'pedestrian';
+                          else if (name === 'motorbike') name = 'motorcycle';
+                          return activeClasses.has(name);
+                        })
                         .sort((a, b) => b.count - a.count)
                         .map(cls => {
                           const fg = CLASS_COLORS[cls.class_name] || CLASS_COLORS.vehicle;
@@ -499,16 +602,11 @@ export default function Dashboard() {
                                   <span style={{ width: 6, height: 6, borderRadius: '50%', background: fg, display: 'inline-block' }} />
                                   {cls.class_name.toUpperCase()}
                                 </span>
-                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-primary)' }}>{cls.count}</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-primary)', fontWeight: 600 }}>{cls.count}</span>
                               </div>
-                              {/* Stacked mini-bar */}
-                              <div style={{ height: 3, display: 'flex', borderRadius: 2, overflow: 'hidden', background: 'var(--bg-base)' }}>
-                                <div style={{ width: `${aPct}%`, background: 'var(--data)' }} />
-                                <div style={{ width: `${100 - aPct}%`, background: 'var(--accent)' }} />
-                              </div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                                <span>{gate.direction_a_label || 'A→B'} <strong style={{ color: 'var(--data)' }}>{cls.a_to_b_count}</strong></span>
-                                <span>{gate.direction_b_label || 'B→A'} <strong style={{ color: 'var(--accent)' }}>{cls.b_to_a_count}</strong></span>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.2rem', fontSize: '0.62rem', color: 'var(--text-secondary)' }}>
+                                <span>{gate.direction_a_label || 'A'}: {cls.a_to_b_count} ({aPct}%)</span>
+                                <span>{gate.direction_b_label || 'B'}: {cls.b_to_a_count} ({100 - aPct}%)</span>
                               </div>
                             </div>
                           );
@@ -521,42 +619,6 @@ export default function Dashboard() {
           </div>
         </div>
       )}
-
-      {/* ── Congestion table ────────────────────────────────────────────── */}
-      {analytics?.congestion_scores && (
-        <div className="card">
-          <div className="card-header">
-            <span className="card-title">Congestion Index</span>
-          </div>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Gate</th>
-                <th>Velocity (crossings/min)</th>
-                <th>Traffic State</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analytics.congestion_scores.length === 0 ? (
-                <tr>
-                  <td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '2rem' }}>
-                    No congestion data — draw gates and run the analyzer.
-                  </td>
-                </tr>
-              ) : (
-                analytics.congestion_scores.map(score => (
-                  <tr key={score.path_id}>
-                    <td style={{ fontWeight: 500 }}>{score.label}</td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>{score.crossings_per_min} / min</td>
-                    <td><CongestionBadge level={score.level} /></td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
     </div>
   );
 }
