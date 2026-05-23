@@ -97,19 +97,27 @@ Follow these instructions to launch the stack locally or on a production node:
 3. **Download pre-trained weights (Automatically handled on start):** The backend downloads `yolov8s.pt` dynamically on startup, or you can place your custom weights directly inside `backend/yolov8s.pt`.
 
 ### Launching the Stack
-1. Clone or navigate to the project directory:
+
+You can launch the stack in either **CPU-only mode** (highly compatible, runs on all systems including macOS/Windows/Linux) or **NVIDIA GPU-accelerated mode** (for maximum AI processing speed on systems with NVIDIA graphics cards).
+
+#### Option A: CPU-Only Mode (Universal Default)
+Perfect for testing, development, and non-GPU machines.
+1. Spin up the containers using the default Docker Compose configuration:
    ```bash
-   cd traffic-analysis-system
+   docker compose up --build -d
    ```
 
-2. Spin up the containers using Docker Compose:
+#### Option B: NVIDIA GPU-Accelerated Mode (Recommended for Production)
+Requires an NVIDIA GPU, NVIDIA drivers, and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) installed.
+1. Spin up the containers using both the base configuration and the GPU overlay file:
    ```bash
-   docker-compose up --build -d
+   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build -d
    ```
 
-3. Verify service containers are active:
+### Verifying and Accessing the Stack
+1. Verify all service containers are active:
    ```bash
-   docker-compose ps
+   docker compose ps
    ```
    *Note: On startup, the `backend` container automatically checks database connectivity and runs startup bootstrapping scripts to compile the relational SQL tables inside PostgreSQL.*
 
