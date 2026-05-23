@@ -1,0 +1,131 @@
+services:
+  # 1. Relational database
+  postgres:
+    image: postgres:15-alpine
+    container_name: traffic-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: traffic_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - traffic_network
+
+  # 2. In-memory broker & cache
+  redis:
+    image: redis:7-alpine
+    container_name: traffic-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - traffic_network
+
+  # 3. FastAPI web service
+  backend:
+    platform: linux/amd64
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: traffic-backend
+    restart: always
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/traffic_db
+      - SYNC_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/traffic_db
+      - REDIS_URL=redis://redis:6379/0
+      - YOLO_MODEL=yolov8m.pt
+      - CONFIDENCE_THRESHOLD=0.45
+      - FRAME_STRIDE=2
+      - UPLOAD_DIR=/app/storage/videos
+      - FIRST_FRAME_DIR=/app/storage/frames
+    ports:
+      - "8000:8000"
+    volumes:
+      - video_storage:/app/storage
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - traffic_network
+
+  # 4. Celery worker for offline GPU video analysis
+  celery-worker:
+    platform: linux/amd64
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: traffic-celery-worker
+    command: celery -A celery_worker.celery_app worker --loglevel=info --concurrency=1
+    restart: always
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/traffic_db
+      - SYNC_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/traffic_db
+      - REDIS_URL=redis://redis:6379/0
+      - YOLO_MODEL=yolov8s.pt
+      - CONFIDENCE_THRESHOLD=0.45
+      - FRAME_STRIDE=2
+      - UPLOAD_DIR=/app/storage/videos
+      - FIRST_FRAME_DIR=/app/storage/frames
+    volumes:
+      - video_storage:/app/storage
+    depends_on:
+      - postgres
+      - redis
+      - backend
+    # CUDA GPU acceleration reservation configurations
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - traffic_network
+
+  # 5. React SPA dev server container
+  frontend:
+    platform: linux/amd64
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: traffic-frontend
+    restart: always
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - traffic_network
+
+  # 6. Reverse proxy router mapping endpoints on unified port 80
+  nginx:
+    image: nginx:alpine
+    container_name: traffic-nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - traffic_network
+
+volumes:
+  postgres_data:
+    driver: local
+  video_storage:
+    driver: local
+
+networks:
+  traffic_network:
+    driver: bridge

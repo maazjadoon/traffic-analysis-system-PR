@@ -1,0 +1,78 @@
+# =============================================================================
+# Traffic Analysis System — .gitignore
+# =============================================================================
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+*.spec
+.eggs/
+pip-wheel-metadata/
+
+# Virtual environments
+backend/venv/
+venv/
+.env
+.venv
+env/
+
+# ── Node / Frontend ───────────────────────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+node_modules/
+dist/
+.npm
+
+# ── AI Model weights (large binary files — re-download with download_model.py) ─
+backend/*.pt
+backend/*.whl
+*.pt
+*.whl
+
+# ── Storage: uploaded & processed videos / frames (runtime data) ──────────────
+backend/storage/videos/
+backend/storage/frames/
+backend/storage/processed_videos/
+storage/
+
+# ── Temp files left from previous runs ────────────────────────────────────────
+backend/tmp*
+backend/redis_stdout.log
+backend/redis_stderr.log
+redis_stdout.log
+redis_stderr.log
+
+# ── Redis data ────────────────────────────────────────────────────────────────
+redis/dump.rdb
+*.rdb
+
+# ── IDE / Editor ──────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── Misc test / debug artifacts ───────────────────────────────────────────────
+backend/test_with_labels.jpg
+backend/test_without_labels.jpg
+backend/detect_debug.py
+backend/]
+
+# ── Docker runtime ────────────────────────────────────────────────────────────
+docker-compose.override.yml

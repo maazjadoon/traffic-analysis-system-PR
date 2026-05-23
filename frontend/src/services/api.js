@@ -1,0 +1,92 @@
+import axios from 'axios';
+
+// Exposes API Base address (Nginx maps /api directly to backend app container)
+const API_BASE_URL = window.location.origin.includes('localhost') 
+  ? 'http://localhost:8000/api'
+  : '/api';
+
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 60000, // 60 seconds
+});
+
+// Response interceptors to handle graceful error notifications
+api.interceptors.response.use(
+  (response) => response.data,
+  (error) => {
+    console.error('API Error Response:', error.response || error.message);
+    const message = error.response?.data?.detail || 'An unexpected server error occurred.';
+    return Promise.reject(new Error(message));
+  }
+);
+
+export const trafficApi = {
+  uploadVideo: (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/upload-video', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+  },
+
+  getFrameUrl: (videoId) => {
+    return `${API_BASE_URL}/get-frame/${videoId}`;
+  },
+
+  processVideo: (videoId, stride = null) => {
+    const params = stride != null ? `?stride=${stride}` : '';
+    return api.post(`/process-video/${videoId}${params}`);
+  },
+
+  getVideoStatus: (videoId) => {
+    return api.get(`/video-status/${videoId}`);
+  },
+
+  saveDrawnPaths: (videoId, paths, stageDimensions) => {
+    return api.post('/save-drawn-paths', {
+      video_id: videoId,
+      paths: paths.map(p => ({
+        label: p.label,
+        // Normalize coordinates to 0.0–1.0 range relative to canvas size.
+        // The backend will multiply by the actual video frame dimensions
+        // so gate lines align correctly on the rendered/processed video.
+        coordinates: p.coordinates.map(pt => ({
+          x: stageDimensions ? pt.x / stageDimensions.width : pt.x,
+          y: stageDimensions ? pt.y / stageDimensions.height : pt.y,
+        })),
+        dir_a: p.dir_a,
+        dir_b: p.dir_b
+      }))
+    });
+  },
+
+  getTrackingData: (videoId, startFrame = 0, endFrame = 500) => {
+    return api.get(`/get-tracking-data/${videoId}`, {
+      params: { frame_start: startFrame, frame_end: endFrame }
+    });
+  },
+
+  getPathStats: (videoId) => {
+    return api.get(`/get-path-stats/${videoId}`);
+  },
+
+  getAnalytics: (videoId) => {
+    return api.get(`/get-analytics/${videoId}`);
+  },
+
+  getExportCsvUrl: (videoId) => {
+    return `${API_BASE_URL}/export-csv/${videoId}`;
+  },
+
+  getProcessedVideoUrl: (videoId) => {
+    return `${API_BASE_URL}/get-processed-video/${videoId}`;
+  },
+
+  getStreamDetectionUrl: (videoId) => {
+    return `${API_BASE_URL}/stream-detection/${videoId}`;
+  },
+};
+
+export default api;

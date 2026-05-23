@@ -1,0 +1,17 @@
+fastapi==0.103.1
+uvicorn==0.23.2
+pydantic==2.3.0
+pydantic-settings==2.0.3
+sqlalchemy==2.0.21
+asyncpg==0.28.0
+psycopg2-binary==2.9.7
+celery==5.3.4
+redis==5.0.0
+opencv-python-headless==4.8.0.76
+numpy==1.24.3
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.5.1+cu121
+torchvision==0.20.1+cu121
+ultralytics==8.0.180
+supervision==0.14.0
+python-multipart==0.0.6
