@@ -208,22 +208,28 @@ class TrafficPipeline:
         return displacement < 3.0
 
     def _flush_batches(self):
-        """Batch inserts trajectory points and path crossings to SQLite/PostgreSQL"""
+        """Batch inserts trajectory points and path crossings to PostgreSQL.
+
+        Uses self.db (the same session that inserted the vehicle rows) so that
+        FK references to vehicles are always visible — no cross-connection
+        visibility issues that caused ForeignKeyViolation errors.
+        """
         if self.trajectory_batch:
-            # Synchronous insertion bypasses async event loop to prevent lock congestion
-            with sync_engine.begin() as conn:
-                conn.execute(
-                    text("INSERT INTO trajectories (vehicle_id, frame_no, cx, cy, timestamp_ms) VALUES (:vehicle_id, :frame_no, :cx, :cy, :timestamp_ms)"),
-                    self.trajectory_batch
-                )
+            self.db.execute(
+                text("INSERT INTO trajectories (vehicle_id, frame_no, cx, cy, timestamp_ms) "
+                     "VALUES (:vehicle_id, :frame_no, :cx, :cy, :timestamp_ms)"),
+                self.trajectory_batch
+            )
+            self.db.commit()
             self.trajectory_batch.clear()
 
         if self.crossing_batch:
-            with sync_engine.begin() as conn:
-                conn.execute(
-                    text("INSERT INTO path_crossings (id, vehicle_id, path_id, direction, frame_no) VALUES (:id, :vehicle_id, :path_id, :direction, :frame_no)"),
-                    self.crossing_batch
-                )
+            self.db.execute(
+                text("INSERT INTO path_crossings (id, vehicle_id, path_id, direction, frame_no) "
+                     "VALUES (:id, :vehicle_id, :path_id, :direction, :frame_no)"),
+                self.crossing_batch
+            )
+            self.db.commit()
             self.crossing_batch.clear()
 
     def process(self, video_path: str, stride: int = 2) -> Dict[str, Any]:
@@ -372,11 +378,6 @@ class TrafficPipeline:
                     cls_id = int(box.cls[0].item())
                     conf = float(box.conf[0].item())
 
-                    # Confidence already filtered by model.predict(conf=...) above,
-                    # but double-check here for safety.
-                    if conf < settings.CONFIDENCE_THRESHOLD:
-                        continue
-
                     # Always use result.names as the authoritative class name source.
                     # It reflects the actual loaded model weights (handles custom datasets).
                     # Fall back to default_classes only if result.names is unavailable.
@@ -390,8 +391,11 @@ class TrafficPipeline:
                         class_name = "motorcycle"
 
                     # Apply per-class confidence threshold.
-                    # The model was run with self.model_min_conf so bikes are not pre-filtered
-                    # by YOLO's NMS. We apply stricter thresholds per-class here.
+                    # IMPORTANT: do NOT apply the global CONFIDENCE_THRESHOLD here — bikes
+                    # and motorcycles use a lower per-class threshold (0.25) and would be
+                    # silently dropped if checked against the global 0.45 threshold first.
+                    # self.model_min_conf (the lowest per-class value) was already passed to
+                    # model.predict() so YOLO's NMS has not pre-filtered them.
                     required_conf = self.class_conf_thresholds.get(cls_id, settings.CONFIDENCE_THRESHOLD)
                     if conf < required_conf:
                         continue
@@ -655,40 +659,65 @@ class TrafficPipeline:
             raise e
         finally:
             cap.release()
+            # Explicitly release and null the writer before any file rename.
+            # On Windows, cv2.VideoWriter holds an exclusive file lock even after
+            # .release() returns — a short retry loop works around WinError 32.
             if 'video_writer' in locals() and video_writer is not None:
                 video_writer.release()
+                video_writer = None
+                gc.collect()  # encourage GC to drop the OS handle immediately
+
             # Re-encode temp mp4v file to H.264 with ffmpeg for browser playback
             try:
-                import subprocess
+                import subprocess, time as _time
+
+                def _safe_replace(src: str, dst: str, retries: int = 8, delay: float = 0.5):
+                    """os.replace with retry loop for Windows file-lock (WinError 32)."""
+                    for attempt in range(retries):
+                        try:
+                            os.replace(src, dst)
+                            return
+                        except PermissionError:
+                            if attempt < retries - 1:
+                                _time.sleep(delay)
+                            else:
+                                raise
+
                 if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                    result = subprocess.run(
+                    ffmpeg_result = subprocess.run(
                         [
                             "ffmpeg", "-y",
                             "-i", tmp_path,
                             "-vcodec", "libx264",
-                            "-pix_fmt", "yuv420p",   # ensures broad browser compatibility
-                            "-crf", "23",            # quality (lower = better, 18-28 typical)
-                            "-preset", "fast",       # encoding speed vs compression trade-off
-                            "-movflags", "+faststart", # web-optimized: moov atom at start
+                            "-pix_fmt", "yuv420p",    # broad browser compatibility
+                            "-crf", "23",             # quality (18-28 typical)
+                            "-preset", "fast",        # speed vs compression
+                            "-movflags", "+faststart", # moov atom at start for streaming
                             processed_path
                         ],
                         capture_output=True,
                         timeout=300
                     )
-                    if result.returncode == 0:
-                        os.remove(tmp_path)
+                    if ffmpeg_result.returncode == 0:
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
                         print(f"[Pipeline] ffmpeg re-encode OK -> {processed_path}")
                     else:
-                        # ffmpeg failed: fall back to serving the raw mp4v file
-                        print(f"[Pipeline] ffmpeg failed (rc={result.returncode}), using raw mp4v")
-                        os.replace(tmp_path, processed_path)
+                        print(f"[Pipeline] ffmpeg failed (rc={ffmpeg_result.returncode}), using raw mp4v")
+                        _safe_replace(tmp_path, processed_path)
                 elif os.path.exists(tmp_path):
-                    os.replace(tmp_path, processed_path)
+                    _safe_replace(tmp_path, processed_path)
+
             except (FileNotFoundError, subprocess.TimeoutExpired) as ffmpeg_err:
-                # ffmpeg not installed — serve the raw mp4v file
                 print(f"[Pipeline] ffmpeg unavailable ({ffmpeg_err}), using raw mp4v")
                 if os.path.exists(tmp_path):
-                    os.replace(tmp_path, processed_path)
+                    try:
+                        _safe_replace(tmp_path, processed_path)
+                    except Exception as e:
+                        print(f"[Pipeline] Final file rename failed: {e}")
+
             torch.cuda.empty_cache()
             gc.collect()
 

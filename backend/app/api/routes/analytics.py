@@ -278,15 +278,16 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
             for box in result.boxes:
                 cls_id = int(box.cls[0].item())
                 conf = float(box.conf[0].item())
-                if conf < settings.CONFIDENCE_THRESHOLD:
-                    continue
-                class_name = default_classes.get(cls_id)
-                if class_name is None and result.names and cls_id in result.names:
+                # Always prefer result.names; fall back to hardcoded map
+                if result.names and cls_id in result.names:
                     class_name = result.names[cls_id]
+                else:
+                    class_name = default_classes.get(cls_id)
                 # Normalize 'motorbike' alias used by some model weights
                 if class_name == "motorbike":
                     class_name = "motorcycle"
-                # Apply per-class confidence threshold
+                # Apply per-class confidence threshold (NOT the global threshold first—
+                # bikes/motos use 0.25 and would be dropped by the global 0.45 check).
                 required_conf = class_conf_thresholds.get(cls_id, settings.CONFIDENCE_THRESHOLD)
                 if conf < required_conf:
                     continue
@@ -561,28 +562,34 @@ async def process_video(video_id: UUID, stride: int = Query(default=None, ge=1, 
 
 @router.get("/video-status/{video_id}", response_model=VideoStatusResponse)
 async def get_video_status(video_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Get frame-processing status from Redis cache or Postgres database fallback."""
+    """Get frame-processing status from Redis cache or Postgres database fallback.
+    Gracefully falls back to Postgres when Redis is unavailable.
+    """
     redis_key = f"video:status:{video_id}"
-    cache_data = redis_client.hgetall(redis_key)
-    
-    if cache_data:
-        return VideoStatusResponse(
-            status=cache_data.get(b"status", b"pending").decode(),
-            progress_pct=float(cache_data.get(b"progress_pct", b"0.0").decode()),
-            current_frame=int(cache_data.get(b"current_frame", b"0").decode()),
-            total_frames=int(cache_data.get(b"total_frames", b"0").decode())
-        )
-        
-    # Postgres fallback
+
+    # ── Try Redis first (fast path) ──────────────────────────────────────────
+    try:
+        cache_data = redis_client.hgetall(redis_key)
+        if cache_data:
+            return VideoStatusResponse(
+                status=cache_data.get(b"status", b"pending").decode(),
+                progress_pct=float(cache_data.get(b"progress_pct", b"0.0").decode()),
+                current_frame=int(cache_data.get(b"current_frame", b"0").decode()),
+                total_frames=int(cache_data.get(b"total_frames", b"0").decode())
+            )
+    except Exception:
+        pass  # Redis unavailable — fall through to Postgres
+
+    # ── Postgres fallback ─────────────────────────────────────────────────────
     query = text("SELECT status, frame_count FROM videos WHERE id = :id")
     row = (await db.execute(query, {"id": video_id})).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Video not found.")
-        
+
     status = row[0]
     total_frames = row[1] if row[1] else 0
     progress = 100.0 if status == "done" else 0.0
-    
+
     return VideoStatusResponse(
         status=status,
         progress_pct=progress,
@@ -675,7 +682,10 @@ async def get_tracking_data(
 
 @router.get("/get-path-stats/{video_id}", response_model=PathStatsResponse)
 async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Get per-gate metrics grouped by vehicle type and direction."""
+    """Get per-gate metrics grouped by vehicle type and direction.
+    Redis is used as a fast-path live counter; Postgres is the authoritative fallback.
+    All Redis calls are wrapped so the endpoint works even when Redis is unavailable.
+    """
     # Load paths
     p_query = text("""
         SELECT id, label, direction_a_label, direction_b_label 
@@ -683,16 +693,21 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
         WHERE video_id = :video_id
     """)
     paths = (await db.execute(p_query, {"video_id": video_id})).fetchall()
-    
+
     results = []
     for p in paths:
         p_id, label, dir_a, dir_b = p
-        
-        # Try reading live from Redis counter first
-        flow_a_to_b = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:A_TO_B") or 0)
-        flow_b_to_a = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:B_TO_A") or 0)
-        
-        # If redis count is 0, query Postgres to double check finished metrics
+
+        # ── Try reading live counters from Redis first ─────────────────────────
+        flow_a_to_b = 0
+        flow_b_to_a = 0
+        try:
+            flow_a_to_b = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:A_TO_B") or 0)
+            flow_b_to_a = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:B_TO_A") or 0)
+        except Exception:
+            pass  # Redis unavailable — will fall through to Postgres below
+
+        # ── Postgres fallback when Redis has no data ────────────────────────────
         if flow_a_to_b == 0 and flow_b_to_a == 0:
             c_query = text("""
                 SELECT direction, COUNT(*) 
@@ -706,8 +721,8 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                     flow_a_to_b = row[1]
                 elif row[0] == "B_TO_A":
                     flow_b_to_a = row[1]
-        
-        # Grouped vehicle class breakdown query — split by direction
+
+        # ── Grouped vehicle class breakdown from Postgres ──────────────────────
         class_query = text("""
             SELECT v.class_name, pc.direction, COUNT(pc.id)
             FROM path_crossings pc
@@ -717,7 +732,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             ORDER BY v.class_name
         """)
         class_rows = (await db.execute(class_query, {"p_id": p_id})).fetchall()
-        
+
         # Aggregate rows into per-class dict with directional splits
         class_dict: dict = {}  # class_name -> {a_to_b, b_to_a}
         for cr in class_rows:
@@ -728,7 +743,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                 class_dict[cls_name]["a_to_b"] += cnt
             elif direction == "B_TO_A":
                 class_dict[cls_name]["b_to_a"] += cnt
-        
+
         class_breakdown = [
             ClassBreakdown(
                 class_name=cls_name,
@@ -738,25 +753,29 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             )
             for cls_name, vals in class_dict.items()
         ]
-        
-        # Check if Redis contains any live class data
+
+        # ── If Postgres has no rows, check Redis per-class counters ────────────
         if not class_breakdown:
-            # Key format: traffic:count:{video_id}:{path_id}:{direction}:{class_name}
             redis_class_dict: dict = {}
-            for direction_key in ["A_TO_B", "B_TO_A"]:
-                pattern = f"traffic:count:{video_id}:{p_id}:{direction_key}:*"
-                keys = redis_client.keys(pattern)
-                for k in keys:
-                    parts = k.decode().split(":")
-                    if len(parts) >= 7:
-                        c_name = parts[6]
-                        cnt = int(redis_client.get(k) or 0)
-                        if c_name not in redis_class_dict:
-                            redis_class_dict[c_name] = {"a_to_b": 0, "b_to_a": 0}
-                        if direction_key == "A_TO_B":
-                            redis_class_dict[c_name]["a_to_b"] += cnt
-                        else:
-                            redis_class_dict[c_name]["b_to_a"] += cnt
+            try:
+                # Key: traffic:count:{video_id}:{path_id}:{direction}:{class_name}
+                for direction_key in ["A_TO_B", "B_TO_A"]:
+                    pattern = f"traffic:count:{video_id}:{p_id}:{direction_key}:*"
+                    keys = redis_client.keys(pattern)
+                    for k in keys:
+                        parts = k.decode().split(":")
+                        if len(parts) >= 7:
+                            c_name = parts[6]
+                            cnt = int(redis_client.get(k) or 0)
+                            if c_name not in redis_class_dict:
+                                redis_class_dict[c_name] = {"a_to_b": 0, "b_to_a": 0}
+                            if direction_key == "A_TO_B":
+                                redis_class_dict[c_name]["a_to_b"] += cnt
+                            else:
+                                redis_class_dict[c_name]["b_to_a"] += cnt
+            except Exception:
+                pass  # Redis unavailable — class_breakdown stays empty, that's fine
+
             class_breakdown = [
                 ClassBreakdown(
                     class_name=cn,
@@ -766,7 +785,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                 )
                 for cn, vals in redis_class_dict.items()
             ]
-            
+
         results.append(PathStats(
             path_id=p_id,
             label=label,
@@ -776,7 +795,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             b_to_a_count=flow_b_to_a,
             class_breakdown=class_breakdown
         ))
-        
+
     return PathStatsResponse(video_id=video_id, paths=results)
 
 
