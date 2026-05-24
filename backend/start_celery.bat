@@ -13,7 +13,7 @@ REM Set environment variables for local development
 set DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/traffic_db
 set SYNC_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/traffic_db
 set REDIS_URL=redis://localhost:6379/0
-set YOLO_MODEL=yolov8m.pt
+set YOLO_MODEL=yolo11m.pt
 set CONFIDENCE_THRESHOLD=0.45
 set FRAME_STRIDE=2
 set UPLOAD_DIR=storage/videos

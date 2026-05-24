@@ -2,18 +2,18 @@ import os
 from ultralytics import YOLO
 
 # Remove any partial/corrupt download
-if os.path.exists('yolov8m.pt'):
-    size = os.path.getsize('yolov8m.pt')
+if os.path.exists('yolo11m.pt'):
+    size = os.path.getsize('yolo11m.pt')
     print(f'Existing file: {size/1024/1024:.1f} MB')
-    if size < 49_000_000:
+    if size < 38_000_000:
         print('Partial download — removing and re-downloading...')
-        os.remove('yolov8m.pt')
+        os.remove('yolo11m.pt')
     else:
         print('File already complete, loading...')
 
-print('Downloading yolov8m.pt...')
-model = YOLO('yolov8m.pt')
-size_mb = os.path.getsize('yolov8m.pt') / 1024 / 1024
+print('Downloading yolo11m.pt...')
+model = YOLO('yolo11m.pt')
+size_mb = os.path.getsize('yolo11m.pt') / 1024 / 1024
 print(f'Download complete: {size_mb:.1f} MB')
 print(f'Classes: {len(model.names)}')
-print('yolov8m ready!')
+print('yolo11m ready!')

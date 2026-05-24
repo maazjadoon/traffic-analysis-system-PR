@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ultralytics import YOLO
 
 class TrafficAITestingSuite:
-    def __init__(self, db: Session, video_id: UUID, model_path: str = "yolov8m.pt"):
+    def __init__(self, db: Session, video_id: UUID, model_path: str = "yolo11m.pt"):
         self.db = db
         self.video_id = video_id
         self.model_path = model_path

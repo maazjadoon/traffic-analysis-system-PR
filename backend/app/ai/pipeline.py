@@ -22,8 +22,22 @@ from app.ai.line_cross import LineCrossingDetector
 # to perform fast batch inserts during processing.
 sync_engine = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
 
+# Multi-Model Detection Matrix Manifest
+SUPPORTED_MODELS = {
+    "yolov8n": "yolov8n.pt",
+    "yolov8s": "yolov8s.pt",
+    "yolov8m": "yolov8m.pt",
+    "yolo11n": "yolo11n.pt",
+    "yolo11s": "yolo11s.pt",
+    "yolo11m": "yolo11m.pt",
+    "yolo11l": "yolo11l.pt",
+    "yolo11x": "yolo11x.pt",
+    "custom_highway_v1": "best_highway_v1.pt",
+    "custom_night_vision": "best_night_vision.pt"
+}
+
 class TrafficPipeline:
-    def __init__(self, video_id: UUID, db_session: Session):
+    def __init__(self, video_id: UUID, db_session: Session, model_choice: str = "yolo11s"):
         self.video_id = video_id
         self.db = db_session
         
@@ -36,21 +50,34 @@ class TrafficPipeline:
         self.model_size = self.video_settings.get("model_size", 640)
         self.confidence_threshold = self.video_settings.get("confidence_threshold", settings.CONFIDENCE_THRESHOLD)
         self.frame_skip = self.video_settings.get("frame_skip", True)
+        
+        # Override with dynamic DB selection if default yolo11s was passed to constructor
+        if model_choice == "yolo11s" and "model_choice" in self.video_settings:
+            model_choice = self.video_settings["model_choice"]
+            
+        self.use_sahi = self.video_settings.get("use_sahi", False)
+        self.sahi_slice_size = self.video_settings.get("sahi_slice_size", 640)
+        self.sahi_overlap_ratio = self.video_settings.get("sahi_overlap_ratio", 0.2)
+        targets_raw = self.video_settings.get("sahi_target_classes", "motorcycle,bicycle,pedestrian")
+        self.sahi_target_classes = [c.strip() for c in targets_raw.split(",") if c.strip()]
+        self.sahi_frame_interval = self.video_settings.get("sahi_frame_interval", 2)
+        
+        # SAHI session metrics trackers
+        self.sahi_total_tiles = 0
+        self.sahi_total_extra_detections = 0
+        self.sahi_total_overhead_ms = 0.0
+        self.sahi_keyframe_count = 0
 
-        # Initialize YOLOv8 Model
+        # Initialize YOLO11 Model with support for dynamic selection matrix
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.is_cuda = torch.cuda.is_available()
-        self.model = YOLO(settings.YOLO_MODEL)
-        
-        # Move to GPU if available
-        if self.is_cuda:
-            self.model.to(self.device)
+        self.swap_model(model_choice)
             
         # Tracker & Crossing Logic
         self.tracker = TrafficTracker()
         self.crossing_detector = LineCrossingDetector(debounce_frames=30)
         
-        # COCO vehicle & pedestrian class IDs for standard YOLOv8 models.
+        # COCO vehicle & pedestrian class IDs for standard YOLO11 models.
         # 0=person (pedestrian), 1=bicycle, 2=car, 3=motorcycle, 5=bus, 7=truck.
         self.default_classes = {
             0: "pedestrian",
@@ -118,17 +145,54 @@ class TrafficPipeline:
         # Fetch drawn polylines and polygons for this video
         self.paths = self._load_drawn_paths()
 
+    def swap_model(self, model_choice: str):
+        """
+        Refactors the model initialization logic to support a dynamic model selection matrix.
+        If a non-existent key is requested, log a warning and fall back to "yolo11s".
+        Implements strict VRAM Overhead Management to clear the active CUDA cache and prevent OOM.
+        """
+        if model_choice not in SUPPORTED_MODELS:
+            print(f"[Pipeline Warning] Model choice '{model_choice}' is not supported. Falling back to 'yolo11s'.")
+            model_choice = "yolo11s"
+            
+        model_file = SUPPORTED_MODELS[model_choice]
+        print(f"[Pipeline] Swapping model to '{model_choice}' using weight file '{model_file}'.")
+        
+        # Strict VRAM Overhead Management
+        if hasattr(self, 'model'):
+            del self.model
+            
+        import gc
+        import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            
+        # Load new model weights
+        self.model_choice = model_choice
+        self.model = YOLO(model_file)
+        
+        # Move to GPU if available
+        if self.is_cuda:
+            self.model.to(self.device)
+
     def _load_video_settings(self) -> Dict[str, Any]:
         """Fetch custom processing configurations for this video from the database."""
         try:
-            query = text("SELECT model_size, confidence_threshold, frame_skip, is_live FROM videos WHERE id = :video_id")
+            query = text("SELECT model_size, confidence_threshold, frame_skip, is_live, model_choice, use_sahi, sahi_slice_size, sahi_overlap_ratio, sahi_target_classes, sahi_frame_interval FROM videos WHERE id = :video_id")
             row = self.db.execute(query, {"video_id": str(self.video_id)}).fetchone()
             if row:
                 return {
                     "model_size": int(row[0]) if row[0] else 640,
                     "confidence_threshold": float(row[1]) if row[1] else settings.CONFIDENCE_THRESHOLD,
                     "frame_skip": bool(row[2]) if row[2] is not None else True,
-                    "is_live": bool(row[3]) if row[3] is not None else False
+                    "is_live": bool(row[3]) if row[3] is not None else False,
+                    "model_choice": row[4] if len(row) > 4 and row[4] else "yolo11s",
+                    "use_sahi": bool(row[5]) if len(row) > 5 and row[5] is not None else False,
+                    "sahi_slice_size": int(row[6]) if len(row) > 6 and row[6] is not None else 640,
+                    "sahi_overlap_ratio": float(row[7]) if len(row) > 7 and row[7] is not None else 0.2,
+                    "sahi_target_classes": row[8] if len(row) > 8 and row[8] else "motorcycle,bicycle,pedestrian",
+                    "sahi_frame_interval": int(row[9]) if len(row) > 9 and row[9] is not None else 2
                 }
         except Exception as e:
             print(f"[Pipeline Setup Warning] Failed to query dynamic video settings: {e}")
@@ -136,7 +200,13 @@ class TrafficPipeline:
             "model_size": 640,
             "confidence_threshold": settings.CONFIDENCE_THRESHOLD,
             "frame_skip": True,
-            "is_live": False
+            "is_live": False,
+            "model_choice": "yolo11s",
+            "use_sahi": False,
+            "sahi_slice_size": 640,
+            "sahi_overlap_ratio": 0.2,
+            "sahi_target_classes": "motorcycle,bicycle,pedestrian",
+            "sahi_frame_interval": 2
         }
         
     def _load_drawn_paths(self) -> List[Dict[str, Any]]:
@@ -202,6 +272,10 @@ class TrafficPipeline:
         # Scan recent inactive tracks of same class
         to_remove = []
         for old_id, (last_frame, lx, ly, old_class) in self.inactive_tracks.items():
+            # A track cannot be merged if it was already updated/active in the current frame!
+            if last_frame >= current_frame:
+                continue
+                
             # Prune tracks older than 90 frames
             if current_frame - last_frame > 90:
                 to_remove.append(old_id)
@@ -291,8 +365,54 @@ class TrafficPipeline:
             p1x, p1y = p2x, p2y
         return inside
 
-    def process(self, video_path: str, stride: int = None) -> Dict[str, Any]:
+    def _draw_hud(self, frame: np.ndarray, width: int, height: int) -> np.ndarray:
+        """Draws the crossings and zones metrics HUD overlay on the given frame."""
+        num_paths = len(self.paths)
+        if num_paths > 0:
+            hud_w  = min(190, width // 3)
+            line_h = 16
+            hud_h  = 28 + line_h * num_paths + 4
+            hud_x1 = width  - hud_w - 5
+            hud_y1 = 5
+            hud_x2 = width  - 5
+            hud_y2 = min(height - 4, hud_y1 + hud_h)
+
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (15, 15, 25), -1)
+            cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (139, 92, 246), 1)
+            roi    = frame[hud_y1:hud_y2, hud_x1:hud_x2]
+            ov_roi = overlay[hud_y1:hud_y2, hud_x1:hud_x2]
+            if roi.shape == ov_roi.shape and roi.size > 0:
+                frame[hud_y1:hud_y2, hud_x1:hud_x2] = cv2.addWeighted(
+                    ov_roi, 0.75, roi, 0.25, 0
+                )
+
+            cv2.putText(frame, "Crossings / Zones", (hud_x1 + 5, hud_y1 + 13),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 170, 255), 1, cv2.LINE_AA)
+            cv2.line(frame, (hud_x1 + 3, hud_y1 + 17), (hud_x2 - 3, hud_y1 + 17), (80, 60, 130), 1)
+
+            for i, p in enumerate(self.paths):
+                p_id = p["id"]
+                counts = self.crossing_counts.get(p_id, {"A_TO_B": 0, "B_TO_A": 0})
+                is_poly = p.get("is_polygon", False)
+                if is_poly:
+                    da = "In"
+                    db_ = "Out"
+                else:
+                    da = (p.get("dir_a") or "A")[:8]
+                    db_ = (p.get("dir_b") or "B")[:8]
+                txt = f"{p['label']}: {da}={counts['A_TO_B']} {db_}={counts['B_TO_A']}"
+                y_pos = hud_y1 + 28 + i * line_h
+                if y_pos < hud_y2 - 2:
+                    cv2.putText(frame, txt, (hud_x1 + 5, y_pos),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 200), 1, cv2.LINE_AA)
+        return frame
+
+    def process(self, video_path: str, stride: int = None, model_choice: str = None) -> Dict[str, Any]:
         """Main processing loop with production-grade dynamic resolution, OCR, and spatial logic"""
+        if model_choice is not None:
+            self.swap_model(model_choice)
+            
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"Video file not found at {video_path}")
 
@@ -335,9 +455,10 @@ class TrafficPipeline:
         if ret_ocr:
             if needs_resize:
                 first_frame_resized = cv2.resize(first_frame, (width, height), interpolation=cv2.INTER_LINEAR)
-                self.start_wall_clock = timestamp_extractor.extract_start_timestamp(first_frame_resized)
+                extracted_ts = timestamp_extractor.extract_start_timestamp(first_frame_resized)
             else:
-                self.start_wall_clock = timestamp_extractor.extract_start_timestamp(first_frame)
+                extracted_ts = timestamp_extractor.extract_start_timestamp(first_frame)
+            self.start_wall_clock = extracted_ts if extracted_ts is not None else datetime.now()
         else:
             self.start_wall_clock = datetime.now()
         
@@ -405,34 +526,92 @@ class TrafficPipeline:
                 # 1. Image Pre-processing (Conditional CLAHE for low light)
                 enhanced_frame, enhanced_applied = preprocess_frame(frame, brightness_threshold=70.0)
                 
-                # 2. YOLO v8 Inference
-                try:
-                    results = self.model.predict(
-                        enhanced_frame,
+                # Check SAHI keyframe skipping
+                is_sahi_keyframe = False
+                if self.use_sahi:
+                    if self.sahi_frame_interval <= 1 or (frame_no % self.sahi_frame_interval == 1):
+                        is_sahi_keyframe = True
+
+                # 2. Inference (Sliced Inference vs Standard Inference)
+                if self.use_sahi and is_sahi_keyframe:
+                    from app.ai.slicing import SlicedInferenceEngine
+                    results_obj, tiles_count, extra_detections, overhead_ms = SlicedInferenceEngine.predict(
+                        frame=enhanced_frame,
+                        model=self.model,
                         device=self.device,
                         half=self.is_cuda,
-                        verbose=False,
                         classes=self.vehicle_class_ids,
-                        conf=self.model_min_conf
+                        conf_threshold=self.model_min_conf,
+                        sahi_slice_size=self.sahi_slice_size,
+                        sahi_overlap_ratio=self.sahi_overlap_ratio,
+                        sahi_target_classes=self.sahi_target_classes
                     )
-                except RuntimeError as e:
-                    if "out of memory" in str(e).lower() and self.is_cuda:
-                        print("[GPU-OOM] CUDA Out of Memory! Falling back to CPU.")
-                        torch.cuda.empty_cache()
-                        gc.collect()
-                        self.device = "cpu"
-                        self.is_cuda = False
-                        self.model.to("cpu")
+                    results = [results_obj]
+                    
+                    # Accumulate metrics
+                    self.sahi_total_tiles += tiles_count
+                    self.sahi_total_extra_detections += extra_detections
+                    self.sahi_total_overhead_ms += overhead_ms
+                    self.sahi_keyframe_count += 1
+                else:
+                    try:
                         results = self.model.predict(
                             enhanced_frame,
-                            device="cpu",
-                            half=False,
+                            device=self.device,
+                            half=self.is_cuda,
                             verbose=False,
                             classes=self.vehicle_class_ids,
                             conf=self.model_min_conf
                         )
-                    else:
-                        raise e
+                    except RuntimeError as e:
+                        if "out of memory" in str(e).lower() and self.is_cuda:
+                            print("[GPU-OOM] CUDA Out of Memory! Falling back to CPU.")
+                            torch.cuda.empty_cache()
+                            gc.collect()
+                            self.device = "cpu"
+                            self.is_cuda = False
+                            self.model.to("cpu")
+                            results = self.model.predict(
+                                enhanced_frame,
+                                device="cpu",
+                                half=False,
+                                verbose=False,
+                                classes=self.vehicle_class_ids,
+                                conf=self.model_min_conf
+                            )
+                        else:
+                            raise e
+
+                # ── Defensive check for missing/dropped tracking states ──────────────────
+                is_empty_state = False
+                if not results or len(results) == 0 or results[0].boxes is None:
+                    is_empty_state = True
+                elif len(results[0].boxes) == 0:
+                    is_empty_state = True
+
+                if is_empty_state:
+                    print(f"[Pipeline Log] Frame {frame_no}: Dropped/empty tracking state. Safe bypass.")
+                    no_det_frame = frame.copy()
+                    for p in self.paths:
+                        coords = p["coordinates"]
+                        if len(coords) >= 2:
+                            pts = np.array([[int(pt["x"]), int(pt["y"])] for pt in coords], dtype=np.int32)
+                            is_poly = p.get("is_polygon", False)
+                            if is_poly:
+                                cv2.polylines(no_det_frame, [pts], isClosed=True, color=(0, 229, 255), thickness=2)
+                                overlay = no_det_frame.copy()
+                                cv2.fillPoly(overlay, [pts], color=(0, 229, 255))
+                                cv2.addWeighted(overlay, 0.15, no_det_frame, 0.85, 0, no_det_frame)
+                            else:
+                                cv2.polylines(no_det_frame, [pts], isClosed=False, color=(255, 0, 255), thickness=3)
+                            cv2.putText(no_det_frame, p["label"],
+                                        (int(coords[0]["x"]), int(coords[0]["y"]) - 10),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 229, 255) if is_poly else (255, 0, 255), 2)
+                    no_det_frame = self._draw_hud(no_det_frame, width, height)
+                    video_writer.write(no_det_frame)
+                    last_annotated_frame = no_det_frame
+                    self._update_progress(frame_no, total_frames)
+                    continue
 
                 result = results[0]
                 boxes = result.boxes
@@ -740,45 +919,7 @@ class TrafficPipeline:
                     )
                 
                 # Draw Counts HUD
-                num_paths = len(self.paths)
-                if num_paths > 0:
-                    hud_w  = min(190, width // 3)
-                    line_h = 16
-                    hud_h  = 28 + line_h * num_paths + 4
-                    hud_x1 = width  - hud_w - 5
-                    hud_y1 = 5
-                    hud_x2 = width  - 5
-                    hud_y2 = min(height - 4, hud_y1 + hud_h)
-
-                    overlay = annotated_frame.copy()
-                    cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (15, 15, 25), -1)
-                    cv2.rectangle(overlay, (hud_x1, hud_y1), (hud_x2, hud_y2), (139, 92, 246), 1)
-                    roi    = annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2]
-                    ov_roi = overlay[hud_y1:hud_y2, hud_x1:hud_x2]
-                    if roi.shape == ov_roi.shape and roi.size > 0:
-                        annotated_frame[hud_y1:hud_y2, hud_x1:hud_x2] = cv2.addWeighted(
-                            ov_roi, 0.75, roi, 0.25, 0
-                        )
-
-                    cv2.putText(annotated_frame, "Crossings / Zones", (hud_x1 + 5, hud_y1 + 13),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 170, 255), 1, cv2.LINE_AA)
-                    cv2.line(annotated_frame, (hud_x1 + 3, hud_y1 + 17), (hud_x2 - 3, hud_y1 + 17), (80, 60, 130), 1)
-
-                    for i, p in enumerate(self.paths):
-                        p_id = p["id"]
-                        counts = self.crossing_counts.get(p_id, {"A_TO_B": 0, "B_TO_A": 0})
-                        is_poly = p.get("is_polygon", False)
-                        if is_poly:
-                            da = "In"
-                            db_ = "Out"
-                        else:
-                            da = (p.get("dir_a") or "A")[:8]
-                            db_ = (p.get("dir_b") or "B")[:8]
-                        txt = f"{p['label']}: {da}={counts['A_TO_B']} {db_}={counts['B_TO_A']}"
-                        y_pos = hud_y1 + 28 + i * line_h
-                        if y_pos < hud_y2 - 2:
-                            cv2.putText(annotated_frame, txt, (hud_x1 + 5, y_pos),
-                                        cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 200), 1, cv2.LINE_AA)
+                annotated_frame = self._draw_hud(annotated_frame, width, height)
                 
                 # Write and cache last frame
                 video_writer.write(annotated_frame)
@@ -794,8 +935,16 @@ class TrafficPipeline:
             self._update_progress(total_frames, total_frames, status="done")
             
             self.db.execute(
-                text("UPDATE videos SET status = 'done', processed_at = :now WHERE id = :id"),
-                {"now": datetime.utcnow(), "id": str(self.video_id)}
+                text("UPDATE videos SET status = 'done', processed_at = :now, "
+                     "sahi_tiles_processed = :tiles, sahi_extra_detections = :extra, "
+                     "avg_sahi_overhead_ms = :overhead WHERE id = :id"),
+                {
+                    "now": datetime.utcnow(),
+                    "tiles": self.sahi_total_tiles,
+                    "extra": self.sahi_total_extra_detections,
+                    "overhead": float(self.sahi_total_overhead_ms / self.sahi_keyframe_count) if self.sahi_keyframe_count > 0 else 0.0,
+                    "id": str(self.video_id)
+                }
             )
             self.db.commit()
 

@@ -8,20 +8,21 @@ def calculate_brightness(frame: np.ndarray) -> float:
 
 def apply_clahe(frame: np.ndarray, clip_limit: float = 2.0, grid_size: tuple = (8, 8)) -> np.ndarray:
     """
-    Apply Contrast Limited Adaptive Histogram Equalization (CLAHE) on the L channel of LAB space.
-    This increases local contrast while preserving color balance.
+    Apply Contrast Limited Adaptive Histogram Equalization (CLAHE) on the Y channel of YCrCb space.
+    This prevents high-beam headlights from blinding the CLAHE function by boosting environmental
+    contrast locally without blowing out overexposed white pixels.
     """
-    # Convert BGR to LAB color space
-    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-    l_channel, a_channel, b_channel = cv2.split(lab)
+    # Convert BGR to YCrCb space
+    ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
+    y_channel, cr_channel, cb_channel = cv2.split(ycrcb)
     
-    # Create CLAHE object and apply to L channel
+    # Create CLAHE object and apply specifically to the luminance (Y) channel
     clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=grid_size)
-    cl = clahe.apply(l_channel)
+    enhanced_y = clahe.apply(y_channel)
     
     # Merge channels and convert back to BGR
-    merged = cv2.merge((cl, a_channel, b_channel))
-    enhanced_frame = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    merged = cv2.merge((enhanced_y, cr_channel, cb_channel))
+    enhanced_frame = cv2.cvtColor(merged, cv2.COLOR_YCrCb2BGR)
     return enhanced_frame
 
 def preprocess_frame(frame: np.ndarray, brightness_threshold: float = 75.0) -> tuple[np.ndarray, bool]:

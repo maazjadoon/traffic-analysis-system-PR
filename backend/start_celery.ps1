@@ -14,7 +14,7 @@
 $env:DATABASE_URL        = "postgresql+asyncpg://postgres:postgres@localhost:5432/traffic_db"
 $env:SYNC_DATABASE_URL   = "postgresql://postgres:postgres@localhost:5432/traffic_db"
 $env:REDIS_URL           = "redis://localhost:6379/0"
-$env:YOLO_MODEL          = "yolov8m.pt"
+$env:YOLO_MODEL          = "yolo11m.pt"
 $env:CONFIDENCE_THRESHOLD= "0.45"
 $env:FRAME_STRIDE        = "2"
 $env:TARGET_IMGSZ        = "640"

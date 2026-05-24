@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     
     # AI Settings
-    YOLO_MODEL: str = os.getenv("YOLO_MODEL", "yolov8m.pt")  # medium model — better recall on bikes/motos
+    YOLO_MODEL: str = os.getenv("YOLO_MODEL", "yolo11m.pt")  # medium model — better recall on bikes/motos
     CONFIDENCE_THRESHOLD: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.45"))
     FRAME_STRIDE: int = int(os.getenv("FRAME_STRIDE", "2"))   # processes every Nth frame
     TARGET_IMGSZ: int = int(os.getenv("TARGET_IMGSZ", "640")) # resize frames to this max dimension before AI inference
