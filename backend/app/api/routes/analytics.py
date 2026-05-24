@@ -600,13 +600,36 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
     
     # Insert entry into Postgres
     query = text("""
-        INSERT INTO videos (id, filename, filepath, status) 
-        VALUES (:id, :filename, :filepath, 'pending')
-    """)
+    INSERT INTO videos (
+        id,
+        filename,
+        filepath,
+        status,
+        is_live,
+        model_size,
+        confidence_threshold,
+        frame_skip
+    ) 
+    VALUES (
+        :id,
+        :filename,
+        :filepath,
+        'pending',
+        :is_live,
+        :model_size,
+        :confidence_threshold,
+        :frame_skip
+    )
+""")
+
     await db.execute(query, {
-        "id": video_id,
-        "filename": file.filename,
-        "filepath": filepath
+    "id": video_id,
+    "filename": file.filename,
+    "filepath": filepath,
+    "is_live": False,
+    "model_size": 0,
+    "confidence_threshold": 0.5,
+    "frame_skip": False
     })
     await db.commit()
     
