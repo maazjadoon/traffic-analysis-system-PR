@@ -55,66 +55,72 @@ def _draw_hud_overlay(
     fps: float,
     frame_no: int,
 ) -> np.ndarray:
-    """Draw a premium dark-glass HUD overlay on top of the annotated frame."""
+    """Draw a compact dark-glass HUD scaled proportionally to the frame resolution."""
     h, w = frame.shape[:2]
 
+    # UI scale: base reference is 640×360.  Wider-but-shorter frames (e.g. 640×232)
+    # are bounded by the height axis so the HUD doesn't eat the view.
+    ui_scale = min(w / 640.0, h / 360.0, 1.0)
+    font_s  = max(0.30, round(0.40 * ui_scale, 2))
+    line_h  = max(13, int(18 * ui_scale))
+
     # ── Top-left: stream info badge ──────────────────────────────────────────
-    badge_txt = f"LIVE  |  Frame {frame_no}  |  {fps:.0f} FPS"
-    (bw, bh), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+    badge_txt = f"LIVE | Fr {frame_no} | {fps:.0f}fps"
+    (bw, bh), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, font_s, 1)
     overlay = frame.copy()
-    cv2.rectangle(overlay, (8, 8), (bw + 24, bh + 20), (10, 10, 20), -1)
+    cv2.rectangle(overlay, (4, 4), (bw + 18, bh + 12), (10, 10, 20), -1)
     cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
-    # pulsing red dot
-    dot_x, dot_y = 18, 8 + bh // 2 + 6
-    pulse_r = int(5 + 2 * abs(np.sin(frame_no * 0.15)))
+    dot_x, dot_y = 12, 4 + bh // 2 + 5
+    pulse_r = max(3, int((4 + abs(np.sin(frame_no * 0.15))) * ui_scale))
     cv2.circle(frame, (dot_x, dot_y), pulse_r, (60, 60, 240), -1)
-    cv2.putText(frame, badge_txt, (dot_x + pulse_r + 6, dot_y + 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
+    cv2.putText(frame, badge_txt, (dot_x + pulse_r + 4, dot_y + 4),
+                cv2.FONT_HERSHEY_SIMPLEX, font_s, (220, 220, 220), 1, cv2.LINE_AA)
 
     # ── Top-right: Counting HUD panel ────────────────────────────────────────
     hud_lines = []
     if paths:
         for p in paths:
-            p_id = p["id"]
-            cnt = crossing_counts.get(str(p_id), {"A_TO_B": 0, "B_TO_A": 0})
-            dir_a = p.get("dir_a") or "A→B"
-            dir_b = p.get("dir_b") or "B→A"
+            p_id  = p["id"]
+            cnt   = crossing_counts.get(str(p_id), {"A_TO_B": 0, "B_TO_A": 0})
+            dir_a = (p.get("dir_a") or "A→B")[:7]   # truncate long labels
+            dir_b = (p.get("dir_b") or "B→A")[:7]
             hud_lines.append(f"[{p['label']}]")
-            hud_lines.append(f"  {dir_a}: {cnt['A_TO_B']}    {dir_b}: {cnt['B_TO_A']}")
+            hud_lines.append(f" {dir_a}:{cnt['A_TO_B']}  {dir_b}:{cnt['B_TO_A']}")
     else:
-        hud_lines.append("Active Detections")
-        hud_lines.append(f"  In Frame:  {active_count}")
-        hud_lines.append("Total Tracked")
-        hud_lines.append(f"  Unique:    {unique_count}")
+        hud_lines.append(f"InFr:{active_count}  Uniq:{unique_count}")
 
-    panel_h = 18 + len(hud_lines) * 24 + 10
-    panel_w = 280
-    px1 = w - panel_w - 12
-    py1 = 8
-    px2 = w - 12
-    py2 = py1 + panel_h
+    panel_w = min(int(190 * ui_scale), w // 3)
+    panel_h = 20 + len(hud_lines) * line_h + 4
+    px1 = w - panel_w - 5
+    py1 = 4
+    px2 = w - 5
+    py2 = min(py1 + panel_h, h - 4)
 
     ov2 = frame.copy()
     cv2.rectangle(ov2, (px1, py1), (px2, py2), (8, 12, 28), -1)
     cv2.rectangle(ov2, (px1, py1), (px2, py2), (110, 70, 210), 1)
     cv2.addWeighted(ov2, 0.78, frame, 0.22, 0, frame)
 
-    cv2.putText(frame, "AI TRAFFIC HUD", (px1 + 10, py1 + 15),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (170, 130, 255), 1, cv2.LINE_AA)
-    cv2.line(frame, (px1 + 8, py1 + 20), (px2 - 8, py1 + 20), (80, 60, 130), 1)
+    cv2.putText(frame, "AI TRAFFIC", (px1 + 5, py1 + 13),
+                cv2.FONT_HERSHEY_SIMPLEX, font_s, (170, 130, 255), 1, cv2.LINE_AA)
+    cv2.line(frame, (px1 + 4, py1 + 17), (px2 - 4, py1 + 17), (80, 60, 130), 1)
 
     for i, line in enumerate(hud_lines):
-        color = (0, 255, 200) if not line.startswith("  ") else (200, 200, 200)
-        cv2.putText(frame, line, (px1 + 10, py1 + 36 + i * 24),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 1, cv2.LINE_AA)
+        color = (0, 255, 200) if not line.startswith(" ") else (180, 180, 180)
+        y_pos = py1 + 20 + (i + 1) * line_h
+        if y_pos < py2 - 1:
+            cv2.putText(frame, line, (px1 + 5, y_pos),
+                        cv2.FONT_HERSHEY_SIMPLEX, font_s, color, 1, cv2.LINE_AA)
 
     return frame
 
 
-def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
+
+def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Generator[bytes, None, None]:
     """
     Generator that runs YOLOv8 + ByteTrack on each video frame and yields
     annotated JPEG bytes in multipart/x-mixed-replace format.
+    Supports real-time class exclusion, polygon zones, and custom settings.
     """
     from ultralytics import YOLO
     import supervision as sv
@@ -124,22 +130,41 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
 
     db = _SyncSession()
 
+    # Parse excluded classes
+    excluded_set = set()
+    if excluded_classes:
+        mapping = {
+            "cars": "car", "trucks": "truck", "taxis": "taxi",
+            "motorbikes": "motorcycle", "bicycles": "bicycle",
+            "pedestrians": "pedestrian"
+        }
+        for c in excluded_classes.lower().split(","):
+            c_stripped = c.strip()
+            excluded_set.add(mapping.get(c_stripped, c_stripped))
+
     try:
-        # ── Fetch video metadata ──────────────────────────────────────────────
+        # ── Fetch video metadata and dynamic configurations ───────────────────
         row = db.execute(
-            text("SELECT filepath FROM videos WHERE id = :id"),
+            text("SELECT filepath, is_live, model_size, confidence_threshold, frame_skip "
+                 "FROM videos WHERE id = :id"),
             {"id": video_id}
         ).fetchone()
         if not row:
             return
 
         video_path = row[0]
-        if not os.path.exists(video_path):
+        is_live = bool(row[1]) if row[1] is not None else False
+        model_size = int(row[2]) if row[2] else 640
+        confidence_threshold = float(row[3]) if row[3] else settings.CONFIDENCE_THRESHOLD
+        frame_skip = bool(row[4]) if row[4] is not None else True
+
+        # Check if file exists (unless it's an RTSP / Live Stream URL)
+        if not is_live and not os.path.exists(video_path):
             return
 
-        # ── Load drawn paths (gates) ──────────────────────────────────────────
+        # ── Load drawn paths (gates and polygon zones) ────────────────────────
         path_rows = db.execute(
-            text("SELECT id, label, coordinates, direction_a_label, direction_b_label "
+            text("SELECT id, label, coordinates, direction_a_label, direction_b_label, is_polygon "
                  "FROM drawn_paths WHERE video_id = :vid"),
             {"vid": video_id}
         ).fetchall()
@@ -156,6 +181,7 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
                 "coordinates": coords,
                 "dir_a": pr[3],
                 "dir_b": pr[4],
+                "is_polygon": bool(pr[5]) if len(pr) > 5 and pr[5] is not None else False
             })
 
     finally:
@@ -166,25 +192,21 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
     model = YOLO(settings.YOLO_MODEL)
     tracker = TrafficTracker()
     crossing_detector = LineCrossingDetector(debounce_frames=30)
-    # supervision v0.14: BoxAnnotator.annotate() accepts labels= directly.
-    # LabelAnnotator was added in later versions — do NOT use it here.
-    # thickness=1 / text_scale=0.4 tuned for 640p output.
     box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.4, text_thickness=1)
 
-    # COCO 80-class vehicle IDs (0-indexed). bicycle=1, NOT 6 (6=train).
-    vehicle_class_ids = [1, 2, 3, 5, 7]  # bicycle, car, motorcycle, bus, truck
-    default_classes = {1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
-    vehicle_names = {"car", "motorcycle", "bus", "truck", "bicycle", "rickshaw", "auto", "tractor", "vehicle"}
+    # 0=person (pedestrian), 1=bicycle, 2=car, 3=motorcycle, 5=bus, 7=truck
+    vehicle_class_ids = [0, 1, 2, 3, 5, 7]
+    default_classes = {0: "pedestrian", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
+    vehicle_names = {"car", "motorcycle", "bus", "truck", "bicycle", "rickshaw", "auto", "tractor", "vehicle", "pedestrian", "taxi"}
 
-    # Per-class confidence thresholds.
-    # Bikes/motos score ~0.21 avg in dense traffic — far below the 0.45 car threshold.
-    # Run model at 0.20 minimum, then filter per-class.
+    # Per-class confidence thresholds
     class_conf_thresholds = {
+        0: 0.35,   # pedestrian
         1: 0.25,   # bicycle
         3: 0.25,   # motorcycle  
-        2: settings.CONFIDENCE_THRESHOLD,   # car
-        5: settings.CONFIDENCE_THRESHOLD,   # bus
-        7: settings.CONFIDENCE_THRESHOLD,   # truck
+        2: confidence_threshold,   # car
+        5: confidence_threshold,   # bus
+        7: confidence_threshold,   # truck
     }
     model_min_conf = min(class_conf_thresholds.values())
 
@@ -193,31 +215,52 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
     track_history: dict = {}     # track_id -> last (cx, cy)
     track_class_map: dict = {}
     unique_ids: set = set()
+    display_id_seq: int = 0
+    display_id_map: dict = {}
+    
+    # Spatial polygon occupancy
+    vehicle_zone_occupancy: dict = {} # track_id -> set of active polygons
+
+    def point_in_polygon(cx: float, cy: float, polygon_coords: list) -> bool:
+        n = len(polygon_coords)
+        inside = False
+        if n < 3:
+            return False
+        p1x, p1y = polygon_coords[0]['x'], polygon_coords[0]['y']
+        for i in range(n + 1):
+            p2x, p2y = polygon_coords[i % n]['x'], polygon_coords[i % n]['y']
+            if cy > min(p1y, p2y):
+                if cy <= max(p1y, p2y):
+                    if cx <= max(p1x, p2x):
+                        if p1y != p2y:
+                            xinters = (cy - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
+                        if p1x == p2x or cx <= xinters:
+                            inside = not inside
+            p1x, p1y = p2x, p2y
+        return inside
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         return
 
-    video_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     orig_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     orig_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    # Resize to TARGET_IMGSZ (default 640) — never upscale
-    target_imgsz = settings.TARGET_IMGSZ
-    scale = min(target_imgsz / orig_w, target_imgsz / orig_h, 1.0)
+    # Resize to model_size (never upscale)
+    scale = min(model_size / max(1, orig_w), model_size / max(1, orig_h), 1.0)
     vid_w = int(orig_w * scale) & ~1
     vid_h = int(orig_h * scale) & ~1
     stream_needs_resize = (vid_w != orig_w or vid_h != orig_h)
-    print(f"[Stream] Frame size: {orig_w}x{orig_h} -> {vid_w}x{vid_h}")
+    print(f"[Stream] Processing size: {orig_w}x{orig_h} -> {vid_w}x{vid_h} (scale={scale:.3f})")
 
-    # Scale normalized gate coordinates (0.0-1.0) -> actual frame pixel positions
+    # Scale normalized coordinates (0.0-1.0) -> actual frame pixel positions
     for p in paths:
         p["coordinates"] = [
             {"x": float(pt["x"]) * vid_w, "y": float(pt["y"]) * vid_h}
             for pt in p["coordinates"]
         ]
 
-    stride = 2  # process every 2nd frame for speed
+    stride = 2 if frame_skip else 1  # process stride
     frame_no = 0
     processed_no = 0
     stream_start = time.time()
@@ -226,12 +269,17 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
-                # loop video for continuous stream
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                frame_no = 0
-                continue
+                if is_live:
+                    # RTSP stream disconnected temporarily, wait and retry
+                    time.sleep(0.5)
+                    continue
+                else:
+                    # loop offline video for continuous stream
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    frame_no = 0
+                    continue
 
-            # Resize to processing resolution (640p) before any other op
+            # Resize to processing resolution
             if stream_needs_resize:
                 frame = cv2.resize(frame, (vid_w, vid_h), interpolation=cv2.INTER_LINEAR)
 
@@ -248,8 +296,6 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
 
             # ── YOLOv8 Inference ─────────────────────────────────────────────
             try:
-                # Run at model_min_conf so bikes are NOT pre-filtered by YOLO NMS.
-                # Per-class thresholds are applied in the loop below.
                 results = model.predict(
                     enhanced,
                     device=device,
@@ -278,35 +324,66 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
             for box in result.boxes:
                 cls_id = int(box.cls[0].item())
                 conf = float(box.conf[0].item())
-                if conf < settings.CONFIDENCE_THRESHOLD:
-                    continue
-                class_name = default_classes.get(cls_id)
-                if class_name is None and result.names and cls_id in result.names:
+                
+                if result.names and cls_id in result.names:
                     class_name = result.names[cls_id]
-                # Normalize 'motorbike' alias used by some model weights
+                else:
+                    class_name = default_classes.get(cls_id)
+                    
                 if class_name == "motorbike":
                     class_name = "motorcycle"
-                # Apply per-class confidence threshold
-                required_conf = class_conf_thresholds.get(cls_id, settings.CONFIDENCE_THRESHOLD)
+                elif class_name == "person":
+                    class_name = "pedestrian"
+
+                # Apply dynamic confidence
+                required_conf = class_conf_thresholds.get(cls_id, confidence_threshold)
                 if conf < required_conf:
                     continue
+
+                # Apply HSV taxi detection heuristic
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                if class_name == "car":
+                    h_f, w_f = frame.shape[:2]
+                    ix1, iy1, ix2, iy2 = max(0, int(x1)), max(0, int(y1)), min(w_f, int(x2)), min(h_f, int(y2))
+                    crop = frame[iy1:iy2, ix1:ix2]
+                    if crop.size > 0:
+                        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                        lower_yellow = np.array([12, 60, 60])
+                        upper_yellow = np.array([35, 255, 255])
+                        mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
+                        yellow_pct = (np.sum(mask > 0) / mask.size) * 100.0
+                        if yellow_pct > 12.0:
+                            class_name = "taxi"
+
                 if class_name not in vehicle_names:
                     continue
-                x1, y1, x2, y2 = box.xyxy[0].tolist()
+
+                # Dynamic Class Filtering: Skip excluded classes from the overlay
+                if class_name in excluded_set:
+                    continue
+
                 det_xyxy.append([x1, y1, x2, y2])
                 det_conf.append(conf)
                 det_class.append(cls_id)
 
             annotated = frame.copy()
 
-            # ── Draw gate polylines ───────────────────────────────────────────
+            # ── Draw gate polylines and closed transparent polygon zones ────
             for p in paths:
                 coords = p["coordinates"]
                 if len(coords) >= 2:
                     pts = np.array([[int(c["x"]), int(c["y"])] for c in coords], dtype=np.int32)
-                    cv2.polylines(annotated, [pts], isClosed=False, color=(255, 80, 220), thickness=3)
+                    is_poly = p.get("is_polygon", False)
+                    if is_poly:
+                        cv2.polylines(annotated, [pts], isClosed=True, color=(0, 229, 255), thickness=2)
+                        overlay = annotated.copy()
+                        cv2.fillPoly(overlay, [pts], color=(0, 229, 255))
+                        cv2.addWeighted(overlay, 0.15, annotated, 0.85, 0, annotated)
+                    else:
+                        cv2.polylines(annotated, [pts], isClosed=False, color=(255, 80, 220), thickness=3)
+                    
                     cv2.putText(annotated, p["label"], (int(coords[0]["x"]), int(coords[0]["y"]) - 10),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 80, 220), 2, cv2.LINE_AA)
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 229, 255) if is_poly else (255, 80, 220), 2, cv2.LINE_AA)
 
             active_count = 0
 
@@ -324,37 +401,83 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
                     t_id = int(tracked.tracker_id[idx])
                     cls_id = int(tracked.class_id[idx])
                     conf = float(tracked.confidence[idx])
-                    class_name = track_class_map.get(t_id, default_classes.get(cls_id, "vehicle"))
-                    if result.names and cls_id in result.names:
-                        class_name = result.names[cls_id]
-                    track_class_map[t_id] = class_name
+                    
+                    # Resolve class name with taxi overrides
+                    class_name = default_classes.get(cls_id, "vehicle")
+                    if t_id in track_class_map:
+                        class_name = track_class_map[t_id]
+                    else:
+                        # Fallback check
+                        if result.names and cls_id in result.names:
+                            class_name = result.names[cls_id]
+                        if class_name == "person":
+                            class_name = "pedestrian"
+                        # Taxi heuristic check
+                        x1, y1, x2, y2 = tracked.xyxy[idx]
+                        if class_name == "car":
+                            h_f, w_f = frame.shape[:2]
+                            ix1, iy1, ix2, iy2 = max(0, int(x1)), max(0, int(y1)), min(w_f, int(x2)), min(h_f, int(y2))
+                            crop = frame[iy1:iy2, ix1:ix2]
+                            if crop.size > 0:
+                                hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                                lower_yellow = np.array([12, 60, 60])
+                                upper_yellow = np.array([35, 255, 255])
+                                mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
+                                yellow_pct = (np.sum(mask > 0) / mask.size) * 100.0
+                                if yellow_pct > 12.0:
+                                    class_name = "taxi"
+                        track_class_map[t_id] = class_name
+                        
                     unique_ids.add(t_id)
-                    labels.append(f"#{t_id} {class_name} {conf:.2f}")
+                    
+                    if t_id not in display_id_map:
+                        display_id_seq += 1
+                        display_id_map[t_id] = display_id_seq
+                    disp_id = display_id_map[t_id]
+                    labels.append(f"#{disp_id} {class_name} {conf:.2f}")
 
                     x1, y1, x2, y2 = tracked.xyxy[idx]
                     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
 
-                    # ── Line crossing detection ───────────────────────────────
-                    if t_id in track_history:
-                        prev_pt = track_history[t_id]
-                        for p in paths:
-                            direction = crossing_detector.detect_crossing(
-                                track_id=t_id,
-                                prev_pt=prev_pt,
-                                curr_pt=(cx, cy),
-                                path_id=p["id"],
-                                polyline_pts=p["coordinates"],
-                                frame_no=frame_no,
-                            )
-                            if direction:
-                                pid_str = str(p["id"])
-                                if pid_str not in crossing_counts:
-                                    crossing_counts[pid_str] = {"A_TO_B": 0, "B_TO_A": 0}
-                                crossing_counts[pid_str][direction] += 1
+                    # ── Spatial containment & Line crossings ──────────────────
+                    for p in paths:
+                        is_poly = p.get("is_polygon", False)
+                        pid_str = str(p["id"])
+                        
+                        if is_poly:
+                            inside = point_in_polygon(cx, cy, p["coordinates"])
+                            active_set = vehicle_zone_occupancy.setdefault(t_id, set())
+                            if inside:
+                                if p["id"] not in active_set:
+                                    active_set.add(p["id"])
+                                    if pid_str not in crossing_counts:
+                                        crossing_counts[pid_str] = {"A_TO_B": 0, "B_TO_A": 0}
+                                    crossing_counts[pid_str]["A_TO_B"] += 1
+                            else:
+                                if p["id"] in active_set:
+                                    active_set.remove(p["id"])
+                                    if pid_str not in crossing_counts:
+                                        crossing_counts[pid_str] = {"A_TO_B": 0, "B_TO_A": 0}
+                                    crossing_counts[pid_str]["B_TO_A"] += 1
+                        else:
+                            if t_id in track_history:
+                                prev_pt = track_history[t_id]
+                                direction = crossing_detector.detect_crossing(
+                                    track_id=t_id,
+                                    prev_pt=prev_pt,
+                                    curr_pt=(cx, cy),
+                                    path_id=p["id"],
+                                    polyline_pts=p["coordinates"],
+                                    frame_no=frame_no,
+                                )
+                                if direction:
+                                    if pid_str not in crossing_counts:
+                                        crossing_counts[pid_str] = {"A_TO_B": 0, "B_TO_A": 0}
+                                    crossing_counts[pid_str][direction] += 1
 
                     track_history[t_id] = (cx, cy)
 
-                # Draw bounding boxes + labels in one call (sv 0.14 API)
+                # Draw bounding boxes
                 annotated = box_annotator.annotate(scene=annotated, detections=tracked, labels=labels)
 
             # ── Draw HUD ─────────────────────────────────────────────────────
@@ -368,9 +491,9 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
                 frame_no=frame_no,
             )
 
-            # ── Encode JPEG and yield ─────────────────────────────────────────
-            ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
-            if not ok:
+            # Compress to JPEG
+            ret_enc, buf = cv2.imencode('.jpg', annotated)
+            if not ret_enc:
                 continue
 
             yield (
@@ -385,6 +508,64 @@ def _stream_detection_frames(video_id: str) -> Generator[bytes, None, None]:
         torch.cuda.empty_cache()
         gc.collect()
 
+
+from pydantic import BaseModel
+
+class StreamUploadRequest(BaseModel):
+    label: str
+    stream_url: str
+    model_size: Optional[int] = 640
+    confidence_threshold: Optional[float] = 0.45
+    frame_skip: Optional[bool] = True
+
+@router.post("/upload-stream")
+async def upload_stream(payload: StreamUploadRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Register a live CCTV RTSP stream in the system, extract the first frame
+    as snapshot, and save metadata to DB.
+    """
+    video_id = uuid.uuid4()
+    
+    # Grab snapshot frame from RTSP feed to allow drawing zones
+    print(f"[RTSP Ingest] Attempting connection to stream: {payload.stream_url}")
+    cap = cv2.VideoCapture(payload.stream_url)
+    success, frame = cap.read()
+    frame_filename = f"{video_id}.jpg"
+    frame_path = os.path.join(settings.FIRST_FRAME_DIR, frame_filename)
+    
+    if success:
+        cv2.imwrite(frame_path, frame)
+        print(f"[RTSP Ingest] Successfully captured first frame snapshot!")
+    else:
+        # Capture failed or timed out: create an elegant blank dark frame placeholder
+        print(f"[RTSP Ingest Warning] Failed to connect. Creating elegant placeholder.")
+        import numpy as np
+        placeholder = np.zeros((480, 640, 3), np.uint8)
+        cv2.putText(placeholder, "CCTV Feed Standby", (150, 240),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 229, 255), 2, cv2.LINE_AA)
+        cv2.imwrite(frame_path, placeholder)
+    cap.release()
+    
+    # Insert entry into DB
+    query = text("""
+        INSERT INTO videos (id, filename, filepath, status, is_live, model_size, confidence_threshold, frame_skip) 
+        VALUES (:id, :filename, :filepath, 'pending', TRUE, :model_size, :confidence_threshold, :frame_skip)
+    """)
+    await db.execute(query, {
+        "id": video_id,
+        "filename": payload.label,
+        "filepath": payload.stream_url,
+        "model_size": payload.model_size,
+        "confidence_threshold": payload.confidence_threshold,
+        "frame_skip": payload.frame_skip
+    })
+    await db.commit()
+    
+    return {
+        "video_id": str(video_id),
+        "status": "pending",
+        "filename": payload.label
+    }
 
 @router.post("/upload-video", response_model=VideoUploadResponse)
 async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
@@ -454,8 +635,36 @@ async def get_processed_video(video_id: UUID):
     return FileResponse(video_path, media_type="video/mp4")
 
 
+@router.get("/videos")
+async def list_videos(db: AsyncSession = Depends(get_db)):
+    """List all uploaded videos with status and metadata, newest first.
+    Used by the frontend Video History panel.
+    """
+    query = text("""
+        SELECT id, filename, status, frame_count, fps, duration_sec, processed_at
+        FROM videos
+        ORDER BY processed_at DESC NULLS LAST, id DESC
+        LIMIT 100
+    """)
+    rows = (await db.execute(query)).fetchall()
+
+    videos = []
+    for r in rows:
+        videos.append({
+            "id":           str(r[0]),
+            "filename":     r[1],
+            "status":       r[2],
+            "frame_count":  r[3],
+            "fps":          float(r[4]) if r[4] else None,
+            "duration_sec": float(r[5]) if r[5] else None,
+            "processed_at": r[6].isoformat() if r[6] else None,
+        })
+
+    return {"videos": videos}
+
+
 @router.get("/stream-detection/{video_id}")
-async def stream_detection(video_id: UUID, db: AsyncSession = Depends(get_db)):
+async def stream_detection(video_id: UUID, excluded_classes: Optional[str] = Query(None), db: AsyncSession = Depends(get_db)):
     """
     Real-time MJPEG object detection stream.
     Streams YOLOv8 + ByteTrack annotated frames with bounding boxes,
@@ -469,7 +678,7 @@ async def stream_detection(video_id: UUID, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Video not found.")
 
     return StreamingResponse(
-        _stream_detection_frames(str(video_id)),
+        _stream_detection_frames(str(video_id), excluded_classes=excluded_classes),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -480,14 +689,36 @@ async def stream_detection(video_id: UUID, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/process-video/{video_id}")
-async def process_video(video_id: UUID, stride: int = Query(default=None, ge=1, le=6, description="Process every Nth frame (1=every frame, 2=every other, etc.)"), db: AsyncSession = Depends(get_db)):
-    """Triggers background processing.  Tries Celery first; falls back to a
+async def process_video(
+    video_id: UUID,
+    stride: Optional[int] = Query(default=None),
+    model_size: Optional[int] = Query(default=None),
+    confidence_threshold: Optional[float] = Query(default=None),
+    frame_skip: Optional[bool] = Query(default=None),
+    db: AsyncSession = Depends(get_db)
+):
+    """Triggers background processing. Tries Celery first; falls back to a
     background thread if Redis / the Celery broker is unavailable."""
     # Check if video exists
     v_query = text("SELECT id, filepath, status FROM videos WHERE id = :id")
     video = (await db.execute(v_query, {"id": video_id})).fetchone()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
+
+    # Update dynamic configurations if provided by the user
+    update_fields = {}
+    if model_size is not None:
+        update_fields["model_size"] = model_size
+    if confidence_threshold is not None:
+        update_fields["confidence_threshold"] = confidence_threshold
+    if frame_skip is not None:
+        update_fields["frame_skip"] = frame_skip
+        
+    if update_fields:
+        set_clause = ", ".join(f"{k} = :{k}" for k in update_fields.keys())
+        q = text(f"UPDATE videos SET {set_clause} WHERE id = :id")
+        await db.execute(q, {**update_fields, "id": video_id})
+        await db.commit()
 
     # Resolve stride: use query param if provided, else fall back to config
     effective_stride = stride if stride is not None else settings.FRAME_STRIDE
@@ -561,28 +792,34 @@ async def process_video(video_id: UUID, stride: int = Query(default=None, ge=1, 
 
 @router.get("/video-status/{video_id}", response_model=VideoStatusResponse)
 async def get_video_status(video_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Get frame-processing status from Redis cache or Postgres database fallback."""
+    """Get frame-processing status from Redis cache or Postgres database fallback.
+    Gracefully falls back to Postgres when Redis is unavailable.
+    """
     redis_key = f"video:status:{video_id}"
-    cache_data = redis_client.hgetall(redis_key)
-    
-    if cache_data:
-        return VideoStatusResponse(
-            status=cache_data.get(b"status", b"pending").decode(),
-            progress_pct=float(cache_data.get(b"progress_pct", b"0.0").decode()),
-            current_frame=int(cache_data.get(b"current_frame", b"0").decode()),
-            total_frames=int(cache_data.get(b"total_frames", b"0").decode())
-        )
-        
-    # Postgres fallback
+
+    # ── Try Redis first (fast path) ──────────────────────────────────────────
+    try:
+        cache_data = redis_client.hgetall(redis_key)
+        if cache_data:
+            return VideoStatusResponse(
+                status=cache_data.get(b"status", b"pending").decode(),
+                progress_pct=float(cache_data.get(b"progress_pct", b"0.0").decode()),
+                current_frame=int(cache_data.get(b"current_frame", b"0").decode()),
+                total_frames=int(cache_data.get(b"total_frames", b"0").decode())
+            )
+    except Exception:
+        pass  # Redis unavailable — fall through to Postgres
+
+    # ── Postgres fallback ─────────────────────────────────────────────────────
     query = text("SELECT status, frame_count FROM videos WHERE id = :id")
     row = (await db.execute(query, {"id": video_id})).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Video not found.")
-        
+
     status = row[0]
     total_frames = row[1] if row[1] else 0
     progress = 100.0 if status == "done" else 0.0
-    
+
     return VideoStatusResponse(
         status=status,
         progress_pct=progress,
@@ -606,8 +843,8 @@ async def save_drawn_paths(payload: SavePathsRequest, db: AsyncSession = Depends
         coords_json = json.dumps([{"x": pt.x, "y": pt.y} for pt in path.coordinates])
         
         i_query = text("""
-            INSERT INTO drawn_paths (id, video_id, label, coordinates, direction_a_label, direction_b_label)
-            VALUES (:id, :video_id, :label, CAST(:coords AS jsonb), :dir_a, :dir_b)
+            INSERT INTO drawn_paths (id, video_id, label, coordinates, direction_a_label, direction_b_label, is_polygon)
+            VALUES (:id, :video_id, :label, CAST(:coords AS jsonb), :dir_a, :dir_b, :is_polygon)
         """)
         await db.execute(i_query, {
             "id": path_id,
@@ -615,7 +852,8 @@ async def save_drawn_paths(payload: SavePathsRequest, db: AsyncSession = Depends
             "label": path.label,
             "coords": coords_json,
             "dir_a": path.dir_a,
-            "dir_b": path.dir_b
+            "dir_b": path.dir_b,
+            "is_polygon": bool(path.is_polygon)
         })
         saved_ids.append(SavedPathResponse(id=path_id, label=path.label))
         
@@ -675,7 +913,10 @@ async def get_tracking_data(
 
 @router.get("/get-path-stats/{video_id}", response_model=PathStatsResponse)
 async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Get per-gate metrics grouped by vehicle type and direction."""
+    """Get per-gate metrics grouped by vehicle type and direction.
+    Redis is used as a fast-path live counter; Postgres is the authoritative fallback.
+    All Redis calls are wrapped so the endpoint works even when Redis is unavailable.
+    """
     # Load paths
     p_query = text("""
         SELECT id, label, direction_a_label, direction_b_label 
@@ -683,16 +924,21 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
         WHERE video_id = :video_id
     """)
     paths = (await db.execute(p_query, {"video_id": video_id})).fetchall()
-    
+
     results = []
     for p in paths:
         p_id, label, dir_a, dir_b = p
-        
-        # Try reading live from Redis counter first
-        flow_a_to_b = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:A_TO_B") or 0)
-        flow_b_to_a = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:B_TO_A") or 0)
-        
-        # If redis count is 0, query Postgres to double check finished metrics
+
+        # ── Try reading live counters from Redis first ─────────────────────────
+        flow_a_to_b = 0
+        flow_b_to_a = 0
+        try:
+            flow_a_to_b = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:A_TO_B") or 0)
+            flow_b_to_a = int(redis_client.get(f"traffic:count:{video_id}:{p_id}:B_TO_A") or 0)
+        except Exception:
+            pass  # Redis unavailable — will fall through to Postgres below
+
+        # ── Postgres fallback when Redis has no data ────────────────────────────
         if flow_a_to_b == 0 and flow_b_to_a == 0:
             c_query = text("""
                 SELECT direction, COUNT(*) 
@@ -706,8 +952,8 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                     flow_a_to_b = row[1]
                 elif row[0] == "B_TO_A":
                     flow_b_to_a = row[1]
-        
-        # Grouped vehicle class breakdown query — split by direction
+
+        # ── Grouped vehicle class breakdown from Postgres ──────────────────────
         class_query = text("""
             SELECT v.class_name, pc.direction, COUNT(pc.id)
             FROM path_crossings pc
@@ -717,7 +963,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             ORDER BY v.class_name
         """)
         class_rows = (await db.execute(class_query, {"p_id": p_id})).fetchall()
-        
+
         # Aggregate rows into per-class dict with directional splits
         class_dict: dict = {}  # class_name -> {a_to_b, b_to_a}
         for cr in class_rows:
@@ -728,7 +974,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                 class_dict[cls_name]["a_to_b"] += cnt
             elif direction == "B_TO_A":
                 class_dict[cls_name]["b_to_a"] += cnt
-        
+
         class_breakdown = [
             ClassBreakdown(
                 class_name=cls_name,
@@ -738,25 +984,29 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             )
             for cls_name, vals in class_dict.items()
         ]
-        
-        # Check if Redis contains any live class data
+
+        # ── If Postgres has no rows, check Redis per-class counters ────────────
         if not class_breakdown:
-            # Key format: traffic:count:{video_id}:{path_id}:{direction}:{class_name}
             redis_class_dict: dict = {}
-            for direction_key in ["A_TO_B", "B_TO_A"]:
-                pattern = f"traffic:count:{video_id}:{p_id}:{direction_key}:*"
-                keys = redis_client.keys(pattern)
-                for k in keys:
-                    parts = k.decode().split(":")
-                    if len(parts) >= 7:
-                        c_name = parts[6]
-                        cnt = int(redis_client.get(k) or 0)
-                        if c_name not in redis_class_dict:
-                            redis_class_dict[c_name] = {"a_to_b": 0, "b_to_a": 0}
-                        if direction_key == "A_TO_B":
-                            redis_class_dict[c_name]["a_to_b"] += cnt
-                        else:
-                            redis_class_dict[c_name]["b_to_a"] += cnt
+            try:
+                # Key: traffic:count:{video_id}:{path_id}:{direction}:{class_name}
+                for direction_key in ["A_TO_B", "B_TO_A"]:
+                    pattern = f"traffic:count:{video_id}:{p_id}:{direction_key}:*"
+                    keys = redis_client.keys(pattern)
+                    for k in keys:
+                        parts = k.decode().split(":")
+                        if len(parts) >= 7:
+                            c_name = parts[6]
+                            cnt = int(redis_client.get(k) or 0)
+                            if c_name not in redis_class_dict:
+                                redis_class_dict[c_name] = {"a_to_b": 0, "b_to_a": 0}
+                            if direction_key == "A_TO_B":
+                                redis_class_dict[c_name]["a_to_b"] += cnt
+                            else:
+                                redis_class_dict[c_name]["b_to_a"] += cnt
+            except Exception:
+                pass  # Redis unavailable — class_breakdown stays empty, that's fine
+
             class_breakdown = [
                 ClassBreakdown(
                     class_name=cn,
@@ -766,7 +1016,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
                 )
                 for cn, vals in redis_class_dict.items()
             ]
-            
+
         results.append(PathStats(
             path_id=p_id,
             label=label,
@@ -776,7 +1026,7 @@ async def get_path_stats(video_id: UUID, db: AsyncSession = Depends(get_db)):
             b_to_a_count=flow_b_to_a,
             class_breakdown=class_breakdown
         ))
-        
+
     return PathStatsResponse(video_id=video_id, paths=results)
 
 
@@ -888,3 +1138,185 @@ async def export_csv(video_id: UUID, db: AsyncSession = Depends(get_db)):
         "Content-Disposition": f"attachment; filename=traffic_crossings_{video_id}.csv"
     }
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers=headers)
+
+
+@router.get("/export-excel/{video_id}")
+async def export_excel(video_id: UUID, db: AsyncSession = Depends(get_db)):
+    """
+    Generates a beautifully aggregated multi-tab Excel spreadsheet containing
+    15-minute intervals of traffic volume per class for each gate.
+    """
+    # Verify video exists
+    v_query = text("SELECT id FROM videos WHERE id = :id")
+    video = (await db.execute(v_query, {"id": video_id})).fetchone()
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found.")
+
+    # We run the Report Generator synchronously to construct sheet rows
+    from app.ai.report_generator import TrafficReportGenerator
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy import create_engine
+    
+    sync_engine_local = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
+    SyncSession = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine_local)
+    db_sync = SyncSession()
+    
+    try:
+        generator = TrafficReportGenerator(db_sync)
+        excel_bytes = generator.generate_excel_report(video_id)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to generate Excel report: {str(e)}")
+    finally:
+        db_sync.close()
+        
+    headers = {
+        "Content-Disposition": f"attachment; filename=traffic_analytics_{video_id}.xlsx",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0"
+    }
+    return StreamingResponse(
+        io.BytesIO(excel_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers
+    )
+
+
+# ---------------------------------------------------------------------------
+# Production-Grade AI Enhancements (Master Prompt Alignment APIs)
+# ---------------------------------------------------------------------------
+
+@router.post("/optimize-model/{video_id}")
+async def optimize_model(video_id: UUID, db: AsyncSession = Depends(get_db)):
+    """
+    Apply structured weight pruning, mixed-precision FP16 quantization, and export
+    the YOLO model to ONNX, TorchScript, and TensorRT formats for hardware acceleration.
+    """
+    row = (await db.execute(
+        text("SELECT filepath FROM videos WHERE id = :id"), {"id": video_id}
+    )).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Video not found.")
+
+    from app.ai.optimization import TrafficModelOptimizer
+    try:
+        # Resolve target model (yolov8m.pt or yolov8s.pt)
+        model_name = settings.YOLO_MODEL
+        optimizer = TrafficModelOptimizer(model_name)
+        
+        # Apply pruning & mixed precision quantization
+        pruned_path = optimizer.apply_weight_pruning(amount=0.2)
+        quantized_path = optimizer.apply_quantization_fp16()
+        
+        # Export ONNX & TorchScript
+        onnx_path = optimizer.export_to_onnx(imgsz=640)
+        torchscript_path = optimizer.export_to_torchscript(imgsz=640)
+        
+        return {
+            "status": "success",
+            "message": "Pruning, dynamic quantization, and ONNX/TorchScript compilation complete.",
+            "components": {
+                "base_model": model_name,
+                "pruned_weights": pruned_path,
+                "quantized_fp16_weights": quantized_path,
+                "onnx_model": onnx_path,
+                "torchscript_model": torchscript_path
+            }
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Model optimization pipeline failed: {str(e)}")
+
+
+@router.get("/explainability/{video_id}")
+async def get_explainability_overlay(video_id: UUID, db: AsyncSession = Depends(get_db)):
+    """
+    Generates a real-time transparent Grad-CAM styled visual saliency attention heatmap
+    overlay showing exactly which regions the model focused on during detection (XAI).
+    """
+    row = (await db.execute(
+        text("SELECT filepath, is_live FROM videos WHERE id = :id"), {"id": video_id}
+    )).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Video not found.")
+
+    video_path = row[0]
+    is_live = bool(row[1])
+
+    # Grab target frame
+    cap = cv2.VideoCapture(video_path)
+    ret, frame = cap.read()
+    cap.release()
+
+    if not ret or frame is None:
+        # Elegant standby placeholder
+        frame = np.zeros((480, 640, 3), np.uint8)
+        cv2.putText(frame, "CCTV Stream Saliency Standby", (100, 240),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 229, 255), 2)
+
+    from app.ai.explainability import TrafficXAIExplainability
+    try:
+        xai_engine = TrafficXAIExplainability(settings.YOLO_MODEL)
+        xai_frame = xai_engine.generate_saliency_heatmap(frame)
+        
+        # Compress to JPEG
+        _, buffer = cv2.imencode('.jpg', xai_frame)
+        return StreamingResponse(io.BytesIO(buffer.tobytes()), media_type="image/jpeg")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Saliency generation failed: {str(e)}")
+
+
+class RetrainRequest(BaseModel):
+    dataset_yaml: str
+    epochs: Optional[int] = 5
+    batch_size: Optional[int] = 8
+    learning_rate: Optional[float] = 0.01
+    device: Optional[str] = "cpu"
+
+@router.post("/retrain")
+async def trigger_model_retraining(payload: RetrainRequest):
+    """
+    Triggers customized model transfer learning/fine-tuning pipelines
+    with parameters like learning rate, epochs, and targeted dataset path.
+    """
+    from app.ai.retraining import TrafficModelRetrainingPipeline
+    try:
+        pipeline = TrafficModelRetrainingPipeline(settings.YOLO_MODEL)
+        results = pipeline.trigger_retraining(
+            dataset_yaml_path=payload.dataset_yaml,
+            epochs=payload.epochs,
+            batch_size=payload.batch_size,
+            lr0=payload.learning_rate,
+            device=payload.device
+        )
+        return results
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Retraining invocation failed: {str(e)}")
+
+
+@router.get("/run-testing-suite/{video_id}")
+async def run_testing_suite(video_id: UUID):
+    """
+    Executes a complete 3-layer AI statistical validation, data validation,
+    adversarial perturbation invariance checking, slice accuracy, bias check,
+    and business KPI hardware footprint validation on target video crossings.
+    """
+    sync_engine_local = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
+    SyncSession = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine_local)
+    db_sync = SyncSession()
+    
+    try:
+        from app.ai.testing_suite import TrafficAITestingSuite
+        tester = TrafficAITestingSuite(db_sync, video_id, settings.YOLO_MODEL)
+        report = tester.run_all_tests()
+        return report
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"AI Testing Suite runner encountered an error: {str(e)}")
+    finally:
+        db_sync.close()
+

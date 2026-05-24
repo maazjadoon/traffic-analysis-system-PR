@@ -26,6 +26,7 @@ class PathCreate(BaseModel):
     coordinates: List[Point] = Field(..., description="Ordered list of polyline nodes")
     dir_a: str = Field(..., description="Label for A to B flow")
     dir_b: str = Field(..., description="Label for B to A flow")
+    is_polygon: Optional[bool] = Field(False, description="Flag indicating if the path is a closed polygon zone")
 
 class SavePathsRequest(BaseModel):
     video_id: UUID

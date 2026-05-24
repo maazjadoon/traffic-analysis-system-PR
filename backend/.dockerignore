@@ -1,0 +1,28 @@
+# Ignore python virtual environments
+venv/
+.venv/
+env/
+
+# Ignore Python compiler caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Ignore local storage/media files (since these are dynamically mounted as volumes)
+storage/
+media/
+
+# Ignore system-specific wheels (such as the 2.4GB Windows CUDA wheel)
+*.whl
+
+# Ignore temporary files & caches
+tmp*
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# Ignore OS-specific files
+.DS_Store
+Thumbs.db

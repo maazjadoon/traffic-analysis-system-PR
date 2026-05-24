@@ -31,6 +31,16 @@ export const trafficApi = {
     });
   },
 
+  uploadStream: (label, streamUrl, modelSize = 640, confidence = 0.45, frameSkip = true) => {
+    return api.post('/upload-stream', {
+      label,
+      stream_url: streamUrl,
+      model_size: parseInt(modelSize),
+      confidence_threshold: parseFloat(confidence),
+      frame_skip: !!frameSkip
+    });
+  },
+
   getFrameUrl: (videoId) => {
     return `${API_BASE_URL}/get-frame/${videoId}`;
   },
@@ -57,7 +67,8 @@ export const trafficApi = {
           y: stageDimensions ? pt.y / stageDimensions.height : pt.y,
         })),
         dir_a: p.dir_a,
-        dir_b: p.dir_b
+        dir_b: p.dir_b,
+        is_polygon: !!p.is_polygon
       }))
     });
   },
@@ -80,12 +91,21 @@ export const trafficApi = {
     return `${API_BASE_URL}/export-csv/${videoId}`;
   },
 
+  getExportExcelUrl: (videoId) => {
+    return `${API_BASE_URL}/export-excel/${videoId}`;
+  },
+
   getProcessedVideoUrl: (videoId) => {
     return `${API_BASE_URL}/get-processed-video/${videoId}`;
   },
 
   getStreamDetectionUrl: (videoId) => {
     return `${API_BASE_URL}/stream-detection/${videoId}`;
+  },
+
+  /** Fetch all historical videos (newest first) for the History panel. */
+  getVideoList: () => {
+    return api.get('/videos');
   },
 };
 

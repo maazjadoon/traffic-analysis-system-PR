@@ -1,145 +1,310 @@
 import React, { useState } from 'react';
+import { useApp } from '../../context/AppContext';
 import { trafficApi } from '../../services/api';
-import { Upload, Video, AlertCircle, Loader2 } from 'lucide-react';
+import { Upload, FileVideo, AlertCircle, Loader2, CheckCircle2, Sliders, Radio, Camera } from 'lucide-react';
 
-const VideoUpload = ({ onUploadSuccess }) => {
-  const [dragActive, setDragActive] = useState(false);
-  const [file, setFile] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+/* ─── Accepted video formats ─────────────────────────────────────────────── */
+const VALID_EXT = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
 
-  const handleDrag = (e) => {
+function formatBytes(bytes) {
+  if (bytes < 1024)       return `${bytes} B`;
+  if (bytes < 1024 ** 2)  return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+export default function VideoUpload() {
+  const { actions } = useApp();
+
+  const [activeTab,    setActiveTab]    = useState('file'); // 'file' | 'stream'
+  const [dragActive,   setDragActive]   = useState(false);
+  const [file,         setFile]         = useState(null);
+  const [streamUrl,    setStreamUrl]    = useState('');
+  const [streamLabel,  setStreamLabel]  = useState('');
+  
+  // Advanced AI settings state
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [modelSize,    setModelSize]    = useState(640);
+  const [confidence,   setConfidence]   = useState(0.45);
+  const [frameSkip,    setFrameSkip]    = useState(true);
+
+  const [loading,      setLoading]      = useState(false);
+  const [error,        setError]        = useState('');
+
+  /* Drag handlers */
+  const onDrag = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.type === "dragenter" || e.type === "dragover") {
-      setDragActive(true);
-    } else if (e.type === "dragleave") {
-      setDragActive(false);
-    }
+    setDragActive(e.type === 'dragenter' || e.type === 'dragover');
   };
 
-  const handleDrop = (e) => {
+  const onDrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const droppedFile = e.dataTransfer.files[0];
-      validateAndSetFile(droppedFile);
-    }
+    const f = e.dataTransfer.files?.[0];
+    if (f) validate(f);
   };
 
-  const handleFileInput = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      validateAndSetFile(e.target.files[0]);
-    }
+  const onFileInput = (e) => {
+    const f = e.target.files?.[0];
+    if (f) validate(f);
   };
 
-  const validateAndSetFile = (selectedFile) => {
-    const validExtensions = ['.mp4', '.avi', '.mov', '.mkv'];
-    const fileExt = selectedFile.name.substring(selectedFile.name.lastIndexOf('.')).toLowerCase();
-    
-    if (!validExtensions.includes(fileExt)) {
-      setErrorMsg('Invalid file format. Please upload standard video formats (MP4, AVI, MOV, MKV).');
+  const validate = (f) => {
+    const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+    if (!VALID_EXT.includes(ext)) {
+      setError(`Unsupported format "${ext}". Accepted: ${VALID_EXT.join(', ')}`);
       setFile(null);
       return;
     }
-    
-    setErrorMsg('');
-    setFile(selectedFile);
+    setError('');
+    setFile(f);
   };
 
-  const uploadVideoFile = async () => {
-    if (!file) {
-      setErrorMsg('Please select a video file first.');
-      return;
-    }
+  const handleIngest = async () => {
     setLoading(true);
-    setErrorMsg('');
-    
+    setError('');
     try {
-      const res = await trafficApi.uploadVideo(file);
-      if (onUploadSuccess) {
-        onUploadSuccess(res.video_id, file.name);
+      if (activeTab === 'file') {
+        if (!file) return;
+        // 1. Upload Video
+        const res = await trafficApi.uploadVideo(file);
+        // 2. Submit initial config to database by triggering process with query overrides
+        await trafficApi.processVideo(res.video_id, 2, modelSize, confidence, frameSkip);
+        actions.onVideoUploaded(res.video_id, file.name);
+      } else {
+        if (!streamUrl.trim() || !streamLabel.trim()) {
+          setError('CCTV stream label and RTSP URL are required.');
+          setLoading(false);
+          return;
+        }
+        // 1. Register CCTV RTSP Live Feed
+        const res = await trafficApi.uploadStream(streamLabel.trim(), streamUrl.trim(), modelSize, confidence, frameSkip);
+        actions.onVideoUploaded(res.video_id, streamLabel.trim());
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to upload video.');
+      setError(err.message || 'Ingestion failed. Ensure the backend is running on port 8000.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="glass-card" style={{ padding: '2.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', maxWidth: '600px', margin: '3rem auto' }}>
-      <div style={{ background: 'rgba(59, 130, 246, 0.1)', padding: '1.25rem', borderRadius: '50%', marginBottom: '1.5rem' }}>
-        <Video size={40} style={{ color: 'var(--primary)' }} />
-      </div>
-
-      <h3 style={{ fontSize: '1.5rem', color: '#fff', marginBottom: '0.5rem', fontFamily: 'var(--font-heading)' }}>Upload Highway CCTV Feed</h3>
-      <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', textAlign: 'center', marginBottom: '2rem' }}>
-        Upload overhead camera footage to analyze traffic counts, trajectories, and lane-crossing metrics.
-      </p>
-
-      {/* Drag & Drop Area */}
-      <div 
-        onDragEnter={handleDrag}
-        onDragOver={handleDrag}
-        onDragLeave={handleDrag}
-        onDrop={handleDrop}
-        style={{
-          width: '100%',
-          border: `2px dashed ${dragActive ? 'var(--primary)' : 'var(--border-color)'}`,
-          background: dragActive ? 'rgba(59, 130, 246, 0.05)' : 'rgba(0, 0, 0, 0.15)',
-          borderRadius: 'var(--radius-lg)',
-          padding: '2.5rem 1.5rem',
-          textAlign: 'center',
-          cursor: 'pointer',
-          transition: 'var(--transition-smooth)',
-          marginBottom: '1.5rem'
-        }}
-        onClick={() => document.getElementById('video-file-picker').click()}
-      >
-        <input 
-          type="file" 
-          id="video-file-picker" 
-          style={{ display: 'none' }} 
-          accept="video/*" 
-          onChange={handleFileInput}
-        />
-        
-        <Upload size={32} style={{ color: 'var(--text-secondary)', marginBottom: '0.75rem' }} />
-        <p style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-          {file ? file.name : 'Drag & drop your video file here'}
+    <div style={{ maxWidth: 580, margin: '3rem auto', display: 'flex', flexDirection: 'column', gap: '1.5rem' }} className="slide-in">
+      
+      {/* Header */}
+      <div>
+        <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '1.5rem', fontWeight: 600, marginBottom: '0.4rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <Camera size={24} style={{ color: 'var(--data)' }} /> Ingest CCTV Source
+        </h2>
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+          Select overhead CCTV recorded footage or connect to a live RTSP monitoring feed to begin tracking.
         </p>
-        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          or click to browse from files (Max 100MB recom.)
-        </span>
       </div>
 
-      {errorMsg && (
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', background: 'var(--color-red-glow)', color: 'var(--color-red)', padding: '0.75rem 1.25rem', borderRadius: 'var(--radius-sm)', width: '100%', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
-          <AlertCircle size={16} style={{ flexShrink: 0 }} />
-          <span>{errorMsg}</span>
+      {/* Tabs switches */}
+      <div style={{ display: 'flex', borderBottom: '1px solid var(--border)', gap: '0.5rem' }}>
+        <button
+          className={`tab-btn ${activeTab === 'file' ? 'active' : ''}`}
+          style={{ paddingBottom: '0.75rem', flex: 1, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', borderBottom: activeTab === 'file' ? '2px solid var(--data)' : 'none' }}
+          onClick={() => { setActiveTab('file'); setError(''); }}
+        >
+          <FileVideo size={15} /> Video Footage
+        </button>
+        <button
+          className={`tab-btn ${activeTab === 'stream' ? 'active' : ''}`}
+          style={{ paddingBottom: '0.75rem', flex: 1, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', borderBottom: activeTab === 'stream' ? '2px solid var(--data)' : 'none' }}
+          onClick={() => { setActiveTab('stream'); setError(''); }}
+        >
+          <Radio size={15} /> Live CCTV Feed
+        </button>
+      </div>
+
+      {/* Tab content: File Upload */}
+      {activeTab === 'file' ? (
+        <div
+          className={`drop-zone${dragActive ? ' drag-active' : ''}`}
+          onDragEnter={onDrag}
+          onDragOver={onDrag}
+          onDragLeave={onDrag}
+          onDrop={onDrop}
+          onClick={() => document.getElementById('vf-input').click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => e.key === 'Enter' && document.getElementById('vf-input').click()}
+          aria-label="Video file drop zone"
+        >
+          <input
+            type="file"
+            id="vf-input"
+            accept="video/*"
+            style={{ display: 'none' }}
+            onChange={onFileInput}
+          />
+
+          {file ? (
+            <>
+              <CheckCircle2 size={36} className="drop-zone-icon" style={{ color: 'var(--ok)' }} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'center' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem', color: 'var(--text-primary)', fontWeight: 500 }}>
+                  {file.name}
+                </span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  {formatBytes(file.size)} &middot; click to change
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <Upload size={36} className="drop-zone-icon" style={{ color: 'var(--text-dim)' }} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'center' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.875rem', fontWeight: 500, color: 'var(--text-primary)' }}>
+                  Drop video file here
+                </span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  or click to browse ({VALID_EXT.join(', ').toUpperCase()})
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        /* Tab content: Live CCTV Stream */
+        <div className="card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
+          <div className="field">
+            <label className="label" htmlFor="stream-label">CCTV Stream Name</label>
+            <input
+              id="stream-label"
+              className="input"
+              type="text"
+              placeholder="e.g. Sector-7 Highway North"
+              value={streamLabel}
+              onChange={(e) => setStreamLabel(e.target.value)}
+              disabled={loading}
+            />
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="stream-url">RTSP Stream URL</label>
+            <input
+              id="stream-url"
+              className="input"
+              type="text"
+              placeholder="rtsp://admin:pass@192.168.1.100:554/h264Preview_01_main"
+              value={streamUrl}
+              onChange={(e) => setStreamUrl(e.target.value)}
+              disabled={loading}
+              style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+            />
+          </div>
         </div>
       )}
 
-      <button 
-        className="btn-primary" 
-        style={{ width: '100%', justifyContent: 'center', height: '48px' }}
-        onClick={uploadVideoFile}
-        disabled={!file || loading}
+      {/* Advanced AI Settings Panel */}
+      <div className="card" style={{ overflow: 'hidden' }}>
+        <button
+          className="btn btn-secondary btn-full"
+          style={{ justifyContent: 'space-between', padding: '0.75rem 1.25rem', border: 'none', background: 'var(--bg-raised)', borderRadius: 0 }}
+          onClick={() => setShowAdvanced(!showAdvanced)}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600 }}>
+            <Sliders size={14} style={{ color: 'var(--data)' }} /> Advanced AI Processing Settings
+          </span>
+          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+            {showAdvanced ? 'Collapse' : 'Expand'}
+          </span>
+        </button>
+
+        {showAdvanced && (
+          <div style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1.2rem', borderTop: '1px solid var(--border)' }}>
+            {/* Dual Model resolution size */}
+            <div className="field">
+              <label className="label">YOLO Inference Model Size</label>
+              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.3rem' }}>
+                <button
+                  className={`btn ${modelSize === 640 ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1, fontSize: '0.78rem' }}
+                  onClick={() => setModelSize(640)}
+                >
+                  640×640 (High FPS / Fast)
+                </button>
+                <button
+                  className={`btn ${modelSize === 1280 ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1, fontSize: '0.78rem' }}
+                  onClick={() => setModelSize(1280)}
+                >
+                  1280×1280 (High Accuracy / Distant BBoxes)
+                </button>
+              </div>
+            </div>
+
+            {/* Base confidence slider */}
+            <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label className="label">Confidence Threshold</label>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--data)', fontWeight: 600 }}>
+                  {Math.round(confidence * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.25"
+                max="0.90"
+                step="0.05"
+                value={confidence}
+                onChange={(e) => setConfidence(parseFloat(e.target.value))}
+                style={{ width: '100%', marginTop: '0.5rem', accentColor: 'var(--data)' }}
+              />
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                Lower values detect occlusion / smaller objects. Higher values eliminate false positives.
+              </span>
+            </div>
+
+            {/* Frame Skipping Switch */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.4rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)' }}>Frame Skip Optimization</span>
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Process alternate frames to double inference throughput</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={frameSkip}
+                onChange={(e) => setFrameSkip(e.target.checked)}
+                style={{ width: 18, height: 18, accentColor: 'var(--data)', cursor: 'pointer' }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Ingestion Error Alert */}
+      {error && (
+        <div className="alert alert-danger" role="alert">
+          <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Trigger Button */}
+      <button
+        id="upload-btn"
+        className="btn btn-primary btn-full"
+        style={{ height: 44, fontSize: '0.82rem' }}
+        onClick={handleIngest}
+        disabled={loading || (activeTab === 'file' ? !file : (!streamUrl.trim() || !streamLabel.trim()))}
       >
         {loading ? (
           <>
-            <Loader2 size={18} className="pulse-glow" style={{ animation: 'spin 1s linear infinite' }} />
-            Uploading and Pre-processing Video...
+            <Loader2 size={16} className="spin" />
+            Connecting CCTV feed &amp; preparing zone stage…
           </>
         ) : (
-          'Upload Video Feed'
+          <>
+            <FileVideo size={16} />
+            {activeTab === 'file' ? 'Upload & Continue' : 'Connect CCTV Stream'}
+          </>
         )}
       </button>
+
     </div>
   );
-};
-
-export default VideoUpload;
+}

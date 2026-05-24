@@ -1,0 +1,10 @@
+services:
+  # Overwrite celery-worker container to reserve Nvidia GPU resources
+  celery-worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
