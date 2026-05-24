@@ -145,7 +145,7 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
     try:
         # ── Fetch video metadata and dynamic configurations ───────────────────
         row = db.execute(
-            text("SELECT filepath, is_live, model_size, confidence_threshold, frame_skip "
+            text("SELECT filepath, is_live, model_size, confidence_threshold, frame_skip, model_choice, use_sahi, sahi_slice_size, sahi_overlap_ratio, sahi_target_classes, sahi_frame_interval "
                  "FROM videos WHERE id = :id"),
             {"id": video_id}
         ).fetchone()
@@ -157,6 +157,13 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
         model_size = int(row[2]) if row[2] else 640
         confidence_threshold = float(row[3]) if row[3] else settings.CONFIDENCE_THRESHOLD
         frame_skip = bool(row[4]) if row[4] is not None else True
+        model_choice = row[5] if len(row) > 5 and row[5] else settings.YOLO_MODEL
+        use_sahi = bool(row[6]) if len(row) > 6 and row[6] is not None else False
+        sahi_slice_size = int(row[7]) if len(row) > 7 and row[7] is not None else 640
+        sahi_overlap_ratio = float(row[8]) if len(row) > 8 and row[8] is not None else 0.2
+        sahi_target_classes_raw = row[9] if len(row) > 9 and row[9] else "motorcycle,bicycle,pedestrian"
+        sahi_target_classes = [c.strip() for c in sahi_target_classes_raw.split(",") if c.strip()]
+        sahi_frame_interval = int(row[10]) if len(row) > 10 and row[10] is not None else 2
 
         # Check if file exists (unless it's an RTSP / Live Stream URL)
         if not is_live and not os.path.exists(video_path):
@@ -189,7 +196,9 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
 
     # ── AI model & tracker init ───────────────────────────────────────────────
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = YOLO(settings.YOLO_MODEL)
+    from app.ai.pipeline import SUPPORTED_MODELS
+    weight_file = SUPPORTED_MODELS.get(model_choice, settings.YOLO_MODEL)
+    model = YOLO(weight_file)
     tracker = TrafficTracker()
     crossing_detector = LineCrossingDetector(debounce_frames=30)
     box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.4, text_thickness=1)
@@ -291,32 +300,53 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
             elapsed = time.time() - stream_start
             current_fps = processed_no / max(elapsed, 0.001)
 
+            # Check SAHI keyframe skipping
+            is_sahi_keyframe = False
+            if use_sahi:
+                if sahi_frame_interval <= 1 or (frame_no % sahi_frame_interval == 1):
+                    is_sahi_keyframe = True
+
             # ── Preprocess ───────────────────────────────────────────────────
             enhanced, _ = preprocess_frame(frame, brightness_threshold=70.0)
 
-            # ── YOLOv8 Inference ─────────────────────────────────────────────
-            try:
-                results = model.predict(
-                    enhanced,
+            # ── Inference (SAHI vs Standard) ─────────────────────────────────
+            if use_sahi and is_sahi_keyframe:
+                from app.ai.slicing import SlicedInferenceEngine
+                results_obj, tiles_count, extra_detections, overhead_ms = SlicedInferenceEngine.predict(
+                    frame=enhanced,
+                    model=model,
                     device=device,
-                    verbose=False,
                     half=(device == "cuda"),
                     classes=vehicle_class_ids,
-                    conf=model_min_conf,
+                    conf_threshold=model_min_conf,
+                    sahi_slice_size=sahi_slice_size,
+                    sahi_overlap_ratio=sahi_overlap_ratio,
+                    sahi_target_classes=sahi_target_classes
                 )
-            except RuntimeError as e:
-                if "out of memory" in str(e).lower():
-                    torch.cuda.empty_cache()
+                results = [results_obj]
+            else:
+                try:
                     results = model.predict(
                         enhanced,
-                        device="cpu",
+                        device=device,
                         verbose=False,
-                        half=False,
+                        half=(device == "cuda"),
                         classes=vehicle_class_ids,
                         conf=model_min_conf,
                     )
-                else:
-                    break
+                except RuntimeError as e:
+                    if "out of memory" in str(e).lower():
+                        torch.cuda.empty_cache()
+                        results = model.predict(
+                            enhanced,
+                            device="cpu",
+                            verbose=False,
+                            half=False,
+                            classes=vehicle_class_ids,
+                            conf=model_min_conf,
+                        )
+                    else:
+                        break
 
             result = results[0]
             det_xyxy, det_conf, det_class = [], [], []
@@ -517,6 +547,12 @@ class StreamUploadRequest(BaseModel):
     model_size: Optional[int] = 640
     confidence_threshold: Optional[float] = 0.45
     frame_skip: Optional[bool] = True
+    model_choice: Optional[str] = "yolo11s"
+    use_sahi: Optional[bool] = False
+    sahi_slice_size: Optional[int] = 640
+    sahi_overlap_ratio: Optional[float] = 0.2
+    sahi_target_classes: Optional[str] = "motorcycle,bicycle,pedestrian"
+    sahi_frame_interval: Optional[int] = 2
 
 @router.post("/upload-stream")
 async def upload_stream(payload: StreamUploadRequest, db: AsyncSession = Depends(get_db)):
@@ -548,8 +584,8 @@ async def upload_stream(payload: StreamUploadRequest, db: AsyncSession = Depends
     
     # Insert entry into DB
     query = text("""
-        INSERT INTO videos (id, filename, filepath, status, is_live, model_size, confidence_threshold, frame_skip) 
-        VALUES (:id, :filename, :filepath, 'pending', TRUE, :model_size, :confidence_threshold, :frame_skip)
+        INSERT INTO videos (id, filename, filepath, status, is_live, model_size, confidence_threshold, frame_skip, model_choice, use_sahi, sahi_slice_size, sahi_overlap_ratio, sahi_target_classes, sahi_frame_interval) 
+        VALUES (:id, :filename, :filepath, 'pending', TRUE, :model_size, :confidence_threshold, :frame_skip, :model_choice, :use_sahi, :sahi_slice_size, :sahi_overlap_ratio, :sahi_target_classes, :sahi_frame_interval)
     """)
     await db.execute(query, {
         "id": video_id,
@@ -557,7 +593,13 @@ async def upload_stream(payload: StreamUploadRequest, db: AsyncSession = Depends
         "filepath": payload.stream_url,
         "model_size": payload.model_size,
         "confidence_threshold": payload.confidence_threshold,
-        "frame_skip": payload.frame_skip
+        "frame_skip": payload.frame_skip,
+        "model_choice": payload.model_choice,
+        "use_sahi": payload.use_sahi,
+        "sahi_slice_size": payload.sahi_slice_size,
+        "sahi_overlap_ratio": payload.sahi_overlap_ratio,
+        "sahi_target_classes": payload.sahi_target_classes,
+        "sahi_frame_interval": payload.sahi_frame_interval
     })
     await db.commit()
     
@@ -608,7 +650,13 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
         is_live,
         model_size,
         confidence_threshold,
-        frame_skip
+        frame_skip,
+        model_choice,
+        use_sahi,
+        sahi_slice_size,
+        sahi_overlap_ratio,
+        sahi_target_classes,
+        sahi_frame_interval
     ) 
     VALUES (
         :id,
@@ -618,7 +666,13 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
         :is_live,
         :model_size,
         :confidence_threshold,
-        :frame_skip
+        :frame_skip,
+        :model_choice,
+        FALSE,
+        640,
+        0.2,
+        'motorcycle,bicycle,pedestrian',
+        2
     )
 """)
 
@@ -629,7 +683,8 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
     "is_live": False,
     "model_size": 0,
     "confidence_threshold": 0.5,
-    "frame_skip": False
+    "frame_skip": False,
+    "model_choice": "yolo11s"
     })
     await db.commit()
     
@@ -664,7 +719,7 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
     Used by the frontend Video History panel.
     """
     query = text("""
-        SELECT id, filename, status, frame_count, fps, duration_sec, processed_at
+        SELECT id, filename, status, frame_count, fps, duration_sec, processed_at, model_choice, use_sahi, sahi_tiles_processed, sahi_extra_detections, avg_sahi_overhead_ms
         FROM videos
         ORDER BY processed_at DESC NULLS LAST, id DESC
         LIMIT 100
@@ -681,6 +736,11 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
             "fps":          float(r[4]) if r[4] else None,
             "duration_sec": float(r[5]) if r[5] else None,
             "processed_at": r[6].isoformat() if r[6] else None,
+            "model_choice": r[7] if len(r) > 7 and r[7] else "yolo11s",
+            "use_sahi":     bool(r[8]) if len(r) > 8 and r[8] is not None else False,
+            "sahi_tiles_processed": r[9] if len(r) > 9 and r[9] is not None else 0,
+            "sahi_extra_detections": r[10] if len(r) > 10 and r[10] is not None else 0,
+            "avg_sahi_overhead_ms": float(r[11]) if len(r) > 11 and r[11] is not None else 0.0
         })
 
     return {"videos": videos}
@@ -718,6 +778,12 @@ async def process_video(
     model_size: Optional[int] = Query(default=None),
     confidence_threshold: Optional[float] = Query(default=None),
     frame_skip: Optional[bool] = Query(default=None),
+    model_choice: Optional[str] = Query(default=None),
+    use_sahi: Optional[bool] = Query(default=None),
+    sahi_slice_size: Optional[int] = Query(default=None),
+    sahi_overlap_ratio: Optional[float] = Query(default=None),
+    sahi_target_classes: Optional[str] = Query(default=None),
+    sahi_frame_interval: Optional[int] = Query(default=None),
     db: AsyncSession = Depends(get_db)
 ):
     """Triggers background processing. Tries Celery first; falls back to a
@@ -736,6 +802,18 @@ async def process_video(
         update_fields["confidence_threshold"] = confidence_threshold
     if frame_skip is not None:
         update_fields["frame_skip"] = frame_skip
+    if model_choice is not None:
+        update_fields["model_choice"] = model_choice
+    if use_sahi is not None:
+        update_fields["use_sahi"] = use_sahi
+    if sahi_slice_size is not None:
+        update_fields["sahi_slice_size"] = sahi_slice_size
+    if sahi_overlap_ratio is not None:
+        update_fields["sahi_overlap_ratio"] = sahi_overlap_ratio
+    if sahi_target_classes is not None:
+        update_fields["sahi_target_classes"] = sahi_target_classes
+    if sahi_frame_interval is not None:
+        update_fields["sahi_frame_interval"] = sahi_frame_interval
         
     if update_fields:
         set_clause = ", ".join(f"{k} = :{k}" for k in update_fields.keys())

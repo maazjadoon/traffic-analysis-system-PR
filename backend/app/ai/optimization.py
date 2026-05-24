@@ -4,7 +4,7 @@ import torch.nn.utils.prune as prune
 from ultralytics import YOLO
 
 class TrafficModelOptimizer:
-    def __init__(self, model_path: str = "yolov8m.pt"):
+    def __init__(self, model_path: str = "yolo11m.pt"):
         self.model_path = model_path
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 

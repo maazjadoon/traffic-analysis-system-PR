@@ -4,7 +4,7 @@ import torch
 from ultralytics import YOLO
 
 class TrafficXAIExplainability:
-    def __init__(self, model_path: str = "yolov8m.pt"):
+    def __init__(self, model_path: str = "yolo11m.pt"):
         self.model_path = model_path
         self.model = YOLO(model_path)
 

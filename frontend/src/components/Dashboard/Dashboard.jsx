@@ -373,7 +373,7 @@ export default function Dashboard() {
                   display: 'flex', alignItems: 'center', gap: '0.4rem',
                 }}>
                   <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--data)', display: 'inline-block', animation: 'blink 1.2s infinite' }} />
-                  YOLOV8 · BYTETRACK · MJPEG
+                  YOLO11 · BYTETRACK · MJPEG
                 </div>
               )}
             </div>

@@ -37,7 +37,7 @@ services:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/traffic_db
       - SYNC_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/traffic_db
       - REDIS_URL=redis://redis:6379/0
-      - YOLO_MODEL=yolov8m.pt
+      - YOLO_MODEL=yolo11m.pt
       - CONFIDENCE_THRESHOLD=0.45
       - FRAME_STRIDE=2
       - UPLOAD_DIR=/app/storage/videos
@@ -65,7 +65,7 @@ services:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/traffic_db
       - SYNC_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/traffic_db
       - REDIS_URL=redis://redis:6379/0
-      - YOLO_MODEL=yolov8s.pt
+      - YOLO_MODEL=yolo11s.pt
       - CONFIDENCE_THRESHOLD=0.45
       - FRAME_STRIDE=2
       - UPLOAD_DIR=/app/storage/videos

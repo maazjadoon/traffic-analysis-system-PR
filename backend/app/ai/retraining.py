@@ -3,7 +3,7 @@ import time
 from ultralytics import YOLO
 
 class TrafficModelRetrainingPipeline:
-    def __init__(self, base_model: str = "yolov8s.pt"):
+    def __init__(self, base_model: str = "yolo11s.pt"):
         self.base_model = base_model
         
     def trigger_retraining(

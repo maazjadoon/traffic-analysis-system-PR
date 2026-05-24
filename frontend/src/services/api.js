@@ -31,13 +31,19 @@ export const trafficApi = {
     });
   },
 
-  uploadStream: (label, streamUrl, modelSize = 640, confidence = 0.45, frameSkip = true) => {
+  uploadStream: (label, streamUrl, modelSize = 640, confidence = 0.45, frameSkip = true, modelChoice = "yolo11s", useSahi = false, sahiSliceSize = 640, sahiOverlapRatio = 0.2, sahiTargetClasses = "motorcycle,bicycle,pedestrian", sahiFrameInterval = 2) => {
     return api.post('/upload-stream', {
       label,
       stream_url: streamUrl,
       model_size: parseInt(modelSize),
       confidence_threshold: parseFloat(confidence),
-      frame_skip: !!frameSkip
+      frame_skip: !!frameSkip,
+      model_choice: modelChoice,
+      use_sahi: !!useSahi,
+      sahi_slice_size: parseInt(sahiSliceSize),
+      sahi_overlap_ratio: parseFloat(sahiOverlapRatio),
+      sahi_target_classes: sahiTargetClasses,
+      sahi_frame_interval: parseInt(sahiFrameInterval)
     });
   },
 
@@ -45,8 +51,20 @@ export const trafficApi = {
     return `${API_BASE_URL}/get-frame/${videoId}`;
   },
 
-  processVideo: (videoId, stride = null) => {
-    const params = stride != null ? `?stride=${stride}` : '';
+  processVideo: (videoId, stride = null, modelSize = null, confidence = null, frameSkip = null, modelChoice = null, useSahi = null, sahiSliceSize = null, sahiOverlapRatio = null, sahiTargetClasses = null, sahiFrameInterval = null) => {
+    const paramsList = [];
+    if (stride != null) paramsList.push(`stride=${stride}`);
+    if (modelSize != null) paramsList.push(`model_size=${modelSize}`);
+    if (confidence != null) paramsList.push(`confidence_threshold=${confidence}`);
+    if (frameSkip != null) paramsList.push(`frame_skip=${frameSkip}`);
+    if (modelChoice != null) paramsList.push(`model_choice=${modelChoice}`);
+    if (useSahi != null) paramsList.push(`use_sahi=${useSahi}`);
+    if (sahiSliceSize != null) paramsList.push(`sahi_slice_size=${sahiSliceSize}`);
+    if (sahiOverlapRatio != null) paramsList.push(`sahi_overlap_ratio=${sahiOverlapRatio}`);
+    if (sahiTargetClasses != null) paramsList.push(`sahi_target_classes=${sahiTargetClasses}`);
+    if (sahiFrameInterval != null) paramsList.push(`sahi_frame_interval=${sahiFrameInterval}`);
+    
+    const params = paramsList.length > 0 ? `?${paramsList.join('&')}` : '';
     return api.post(`/process-video/${videoId}${params}`);
   },
 

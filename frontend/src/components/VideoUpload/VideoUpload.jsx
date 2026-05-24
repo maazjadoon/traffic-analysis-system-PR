@@ -26,6 +26,18 @@ export default function VideoUpload() {
   const [modelSize,    setModelSize]    = useState(640);
   const [confidence,   setConfidence]   = useState(0.45);
   const [frameSkip,    setFrameSkip]    = useState(true);
+  const [modelChoice,  setModelChoice]  = useState('yolo11s');
+  
+  // Advanced SAHI states
+  const [useSahi,      setUseSahi]      = useState(false);
+  const [sahiSize,     setSahiSize]     = useState(640);
+  const [sahiOverlap,  setSahiOverlap]  = useState(0.2);
+  const [sahiInterval, setSahiInterval] = useState(2);
+  const [sahiClasses,  setSahiClasses]  = useState({
+    motorcycle: true,
+    bicycle: true,
+    pedestrian: true,
+  });
 
   const [loading,      setLoading]      = useState(false);
   const [error,        setError]        = useState('');
@@ -65,12 +77,16 @@ export default function VideoUpload() {
     setLoading(true);
     setError('');
     try {
+      const targetClassesStr = Object.keys(sahiClasses)
+        .filter(k => sahiClasses[k])
+        .join(',');
+
       if (activeTab === 'file') {
         if (!file) return;
         // 1. Upload Video
         const res = await trafficApi.uploadVideo(file);
         // 2. Submit initial config to database by triggering process with query overrides
-        await trafficApi.processVideo(res.video_id, 2, modelSize, confidence, frameSkip);
+        await trafficApi.processVideo(res.video_id, 2, modelSize, confidence, frameSkip, modelChoice, useSahi, sahiSize, sahiOverlap, targetClassesStr, sahiInterval);
         actions.onVideoUploaded(res.video_id, file.name);
       } else {
         if (!streamUrl.trim() || !streamLabel.trim()) {
@@ -79,7 +95,7 @@ export default function VideoUpload() {
           return;
         }
         // 1. Register CCTV RTSP Live Feed
-        const res = await trafficApi.uploadStream(streamLabel.trim(), streamUrl.trim(), modelSize, confidence, frameSkip);
+        const res = await trafficApi.uploadStream(streamLabel.trim(), streamUrl.trim(), modelSize, confidence, frameSkip, modelChoice, useSahi, sahiSize, sahiOverlap, targetClassesStr, sahiInterval);
         actions.onVideoUploaded(res.video_id, streamLabel.trim());
       }
     } catch (err) {
@@ -216,6 +232,130 @@ export default function VideoUpload() {
 
         {showAdvanced && (
           <div style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1.2rem', borderTop: '1px solid var(--border)' }}>
+            {/* Model Architecture Dropdown */}
+            <div className="field">
+              <label className="label" htmlFor="model-choice-select">YOLO AI Model Choice</label>
+              <select
+                id="model-choice-select"
+                className="input"
+                value={modelChoice}
+                onChange={(e) => setModelChoice(e.target.value)}
+                style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)', marginTop: '0.3rem', width: '100%', cursor: 'pointer' }}
+              >
+                <option value="yolo11n">YOLO11 Nano (Ultra Fast / Lightweight)</option>
+                <option value="yolo11s">YOLO11 Small (Standard Default / Balanced)</option>
+                <option value="yolo11m">YOLO11 Medium (High Accuracy / Recommended)</option>
+                <option value="yolo11l">YOLO11 Large (Professional Precision / Heavy)</option>
+                <option value="yolo11x">YOLO11 X-Large (Max Accuracy / CUDA Optimized)</option>
+                <option value="yolov8n">YOLOv8 Nano (Legacy Support)</option>
+                <option value="yolov8s">YOLOv8 Small (Legacy Support)</option>
+                <option value="yolov8m">YOLOv8 Medium (Legacy Support)</option>
+              </select>
+            </div>
+
+            {/* SAHI Sliced Inference Toggle */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.8rem', marginTop: '0.4rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)' }}>Enable Sliced Inference (SAHI)</span>
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Highly recommended for high-up cameras with extremely small vehicles</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={useSahi}
+                onChange={(e) => setUseSahi(e.target.checked)}
+                style={{ width: 18, height: 18, accentColor: 'var(--data)', cursor: 'pointer' }}
+              />
+            </div>
+
+            {/* Collapsible SAHI Options */}
+            {useSahi && (
+              <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px dashed var(--border)', borderRadius: 'var(--radius)', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '1rem', marginTop: '0.5rem' }}>
+                {/* 1. Slice Size Selection */}
+                <div className="field">
+                  <label className="label" htmlFor="sahi-slice-select">SAHI Slice Resolution</label>
+                  <select
+                    id="sahi-slice-select"
+                    className="input"
+                    value={sahiSize}
+                    onChange={(e) => setSahiSize(parseInt(e.target.value))}
+                    style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)', marginTop: '0.3rem' }}
+                  >
+                    <option value="512">512×512 (Recommended for 4K / Ultra-distant)</option>
+                    <option value="640">640×640 (Balanced / Standard)</option>
+                    <option value="1024">1024×1024 (Very Large Views)</option>
+                    <option value="1280">1280×1280 (Maximum Resolution Coverage)</option>
+                  </select>
+                </div>
+
+                {/* 2. Overlap Ratio Slider */}
+                <div className="field">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label className="label">Slice Overlap Ratio</label>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--data)', fontWeight: 600 }}>
+                      {Math.round(sahiOverlap * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.10"
+                    max="0.40"
+                    step="0.05"
+                    value={sahiOverlap}
+                    onChange={(e) => setSahiOverlap(parseFloat(e.target.value))}
+                    style={{ width: '100%', marginTop: '0.5rem', accentColor: 'var(--data)' }}
+                  />
+                  <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                    * Higher overlap = fewer missed objects at tile borders but slightly more NMS processing
+                  </span>
+                </div>
+
+                {/* 3. SAHI Frame Interval / Skipper */}
+                <div className="field">
+                  <label className="label" htmlFor="sahi-interval-input">SAHI Frame Skip Interval</label>
+                  <input
+                    id="sahi-interval-input"
+                    type="number"
+                    className="input"
+                    min="1"
+                    max="5"
+                    value={sahiInterval}
+                    onChange={(e) => setSahiInterval(parseInt(e.target.value) || 1)}
+                    style={{ marginTop: '0.3rem' }}
+                  />
+                  <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.2rem' }}>
+                    Run full SAHI slicing every N frames, and use standard tracking on intermediate frames.
+                  </span>
+                  {sahiInterval === 1 && (
+                    <span style={{ fontSize: '0.72rem', color: 'var(--warn)', fontWeight: 600, display: 'block', marginTop: '0.4rem' }}>
+                      ⚠️ Processing every frame with SAHI may be 2-3x slower.
+                    </span>
+                  )}
+                </div>
+
+                {/* 4. Target Classes Checklist */}
+                <div>
+                  <label className="label" style={{ marginBottom: '0.4rem', display: 'block' }}>Target Tiling Classes</label>
+                  <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                    {[
+                      { id: 'motorcycle', label: 'Motorbikes' },
+                      { id: 'bicycle', label: 'Bicycles' },
+                      { id: 'pedestrian', label: 'Pedestrians' },
+                    ].map(cls => (
+                      <label key={cls.id} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.75rem', cursor: 'pointer', fontFamily: 'var(--font-mono)' }}>
+                        <input
+                          type="checkbox"
+                          checked={sahiClasses[cls.id]}
+                          onChange={(e) => setSahiClasses(prev => ({ ...prev, [cls.id]: e.target.checked }))}
+                          style={{ width: 14, height: 14, accentColor: 'var(--data)' }}
+                        />
+                        {cls.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Dual Model resolution size */}
             <div className="field">
               <label className="label">YOLO Inference Model Size</label>
