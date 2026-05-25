@@ -30,11 +30,23 @@ async def startup_event():
     print("[FastAPI] Bootstrap: Creating database tables if missing...")
     async with engine.begin() as conn:
         # Import models so Base metadata is aware of tables
-        from app.models.models import Video, DrawnPath, Vehicle, Trajectory, PathCrossing, PathFlow
+        from app.models.models import (
+            Video, DrawnPath, Vehicle, Trajectory, PathCrossing, PathFlow,
+            VehicleSpeed, LaneQueueState, TrafficForecast, TrajectoryHeatmap
+        )
         await conn.run_sync(Base.metadata.create_all)
         
         # Run dynamic column migrations for existing PostgreSQL tables
         print("[FastAPI] Bootstrap: Checking and running column migrations...")
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto;"))
+        await conn.execute(text("ALTER TABLE vehicle_speed DROP COLUMN IF EXISTS id;"))
+        await conn.execute(text("ALTER TABLE vehicle_speed ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+        await conn.execute(text("ALTER TABLE lane_queue_state DROP COLUMN IF EXISTS id;"))
+        await conn.execute(text("ALTER TABLE lane_queue_state ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+        await conn.execute(text("ALTER TABLE traffic_forecast DROP COLUMN IF EXISTS id;"))
+        await conn.execute(text("ALTER TABLE traffic_forecast ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+        await conn.execute(text("ALTER TABLE trajectory_heatmap DROP COLUMN IF EXISTS id;"))
+        await conn.execute(text("ALTER TABLE trajectory_heatmap ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
         await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_live BOOLEAN DEFAULT FALSE;"))
         await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS model_size INTEGER DEFAULT 640;"))
         await conn.execute(text("ALTER TABLE videos ADD COLUMN IF NOT EXISTS confidence_threshold DOUBLE PRECISION DEFAULT 0.45;"))
@@ -51,6 +63,13 @@ async def startup_event():
         await conn.execute(text("ALTER TABLE drawn_paths ADD COLUMN IF NOT EXISTS is_polygon BOOLEAN DEFAULT FALSE;"))
         
     print("[FastAPI] Bootstrap: Database tables ready.")
+    
+    try:
+        from app.ai.workers import start_all_background_workers
+        start_all_background_workers()
+        print("[FastAPI] Bootstrap: Successfully started OmniTraffic background intelligence workers.")
+    except Exception as worker_err:
+        print(f"[FastAPI Bootstrap Warning] Failed to launch background workers: {worker_err}")
 
 @app.get("/")
 async def root():

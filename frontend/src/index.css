@@ -629,3 +629,44 @@ code, kbd, samp, pre {
 .mono { font-family: var(--font-mono); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+
+/* ── Heatmap Spatiotemporal Overlay ───────────────────────────────────────── */
+@keyframes pulse-ring {
+  0% { transform: scale(0.5); opacity: 0; }
+  50% { opacity: 0.55; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+
+.hotspot-pulse {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--danger);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 10;
+  box-shadow: 0 0 12px var(--danger);
+  transition: all 0.2s ease;
+}
+
+.hotspot-pulse::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  right: -50%;
+  bottom: -50%;
+  border-radius: 50%;
+  border: 2px solid var(--danger);
+  animation: pulse-ring 2.2s cubic-bezier(0.215, 0.610, 0.355, 1) infinite;
+}
+
+.heatmap-cell {
+  transition: background var(--t-slow), opacity var(--t-slow);
+}
+
+.heatmap-cell:hover {
+  outline: 1px solid rgba(255, 255, 255, 0.3);
+  z-index: 5;
+}
+

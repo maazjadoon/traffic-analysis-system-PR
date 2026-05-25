@@ -125,6 +125,11 @@ export const trafficApi = {
   getVideoList: () => {
     return api.get('/videos');
   },
+
+  getHeatmap: (videoId, laneId = null) => {
+    const params = laneId ? `?lane_id=${laneId}` : '';
+    return api.get(`/v2/heatmap/${videoId}${params}`);
+  },
 };
 
 export default api;

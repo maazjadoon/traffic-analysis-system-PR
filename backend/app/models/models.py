@@ -121,3 +121,66 @@ class PathFlow(Base):
     vehicle = relationship("Vehicle", back_populates="flows")
     from_path = relationship("DrawnPath", foreign_keys=[from_path_id])
     to_path = relationship("DrawnPath", foreign_keys=[to_path_id])
+
+
+class VehicleSpeed(Base):
+    __tablename__ = "vehicle_speed"
+    
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    vehicle_id = Column(UUID(as_uuid=True), ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False)
+    feed_id = Column(String(255), nullable=False)
+    frame_id = Column(BigInteger, nullable=False)
+    timestamp_ms = Column(BigInteger, nullable=False)
+    speed_kmh = Column(Float, nullable=False)
+    confidence = Column(Float, nullable=False)
+    pixel_per_meter = Column(Float, nullable=False)
+    lane_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    vehicle = relationship("Vehicle")
+
+
+class LaneQueueState(Base):
+    __tablename__ = "lane_queue_state"
+    
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    feed_id = Column(String(255), nullable=False)
+    lane_id = Column(String(255), nullable=False)
+    snapshot_ts = Column(DateTime(timezone=True), nullable=False)
+    vehicle_count = Column(Integer, nullable=False)
+    queue_length_m = Column(Float, nullable=False)
+    queue_growth_rate = Column(Float, nullable=False)
+    congestion_level = Column(String(50), nullable=False)  # LOW, MEDIUM, HIGH
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class TrafficForecast(Base):
+    __tablename__ = "traffic_forecast"
+    
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    feed_id = Column(String(255), nullable=False)
+    lane_id = Column(String(255), nullable=False)
+    generated_at = Column(DateTime(timezone=True), nullable=False)
+    horizon_minutes = Column(Integer, nullable=False)  # 5, 15, 60
+    predicted_count = Column(Integer, nullable=False)
+    congestion_level = Column(String(50), nullable=False)
+    confidence = Column(Float, nullable=False)
+    model_version = Column(String(100), default="exp_smooth_v1")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class TrajectoryHeatmap(Base):
+    __tablename__ = "trajectory_heatmap"
+    
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    feed_id = Column(String(255), nullable=False)
+    lane_id = Column(String(255), nullable=True)
+    time_window_start = Column(DateTime(timezone=True), nullable=False)
+    time_window_end = Column(DateTime(timezone=True), nullable=False)
+    grid_rows = Column(Integer, nullable=False)
+    grid_cols = Column(Integer, nullable=False)
+    density_matrix = Column(JSONB, nullable=False)
+    hotspot_coords = Column(JSONB, nullable=False)
+    export_path = Column(String(512), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+

@@ -7,7 +7,7 @@ import { useApp } from '../../context/AppContext';
 import { trafficApi } from '../../services/api';
 import {
   Download, RefreshCw, Radio, Film, AlertTriangle,
-  TrendingUp, Gauge, Award, Check
+  TrendingUp, Gauge, Award, Check, Flame
 } from 'lucide-react';
 
 /* ─── Chart palette — Sleek cyber design ──────────────────────────────────── */
@@ -93,6 +93,10 @@ export default function Dashboard() {
   const [timeSeries,   setTimeSeries]   = useState([]);
   const [tab,          setTab]          = useState('stream'); // 'stream' | 'video'
   const [streamError,  setStreamError]  = useState(false);
+  const [heatmap,      setHeatmap]      = useState(null);
+  const [selectedLane, setSelectedLane] = useState(null);
+  const [heatmapDimensions, setHeatmapDimensions] = useState({ width: 0, height: 0 });
+  const [hoveredCell,  setHoveredCell]  = useState(null); // { r, c, val }
   const imgRef = useRef(null);
 
   // Active Classes Filtering Checklist
@@ -159,6 +163,24 @@ export default function Dashboard() {
   useEffect(() => {
     if (tab === 'stream') setStreamError(false);
   }, [tab]);
+
+  const fetchHeatmap = async (laneId = selectedLane) => {
+    if (!videoId) return;
+    try {
+      const data = await trafficApi.getHeatmap(videoId, laneId);
+      setHeatmap(data);
+    } catch (err) {
+      console.error('[Dashboard] Heatmap fetch error:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'heatmap') {
+      fetchHeatmap(selectedLane);
+      const id = setInterval(() => fetchHeatmap(selectedLane), 10000); // refresh every 10s
+      return () => clearInterval(id);
+    }
+  }, [videoId, tab, selectedLane]);
 
   /* ── Derived ─────────────────────────────────────────────────────────── */
   const isDone       = status?.status === 'done';
@@ -333,6 +355,38 @@ export default function Dashboard() {
                 ? <span className="badge badge-ok" style={{ marginLeft: 4 }}>READY</span>
                 : <span className="badge badge-neutral" style={{ marginLeft: 4 }}>PENDING</span>}
             </button>
+            <button
+              className={`tab-btn${tab === 'heatmap' ? ' active' : ''}`}
+              onClick={() => setTab('heatmap')}
+            >
+              <Flame size={13} style={{ color: 'var(--danger)' }} /> Spatial Heatmap <span className="badge badge-danger" style={{ marginLeft: 4 }}>NEW</span>
+            </button>
+
+            {tab === 'heatmap' && pathStats?.length > 0 && (
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', paddingRight: '1.25rem' }}>
+                <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', letterSpacing: '0.04em' }}>ZONE FILTER:</span>
+                <select
+                  value={selectedLane || ''}
+                  onChange={(e) => setSelectedLane(e.target.value || null)}
+                  style={{
+                    background: 'var(--bg-raised)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius)',
+                    color: 'var(--text-primary)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.72rem',
+                    padding: '0.2rem 0.5rem',
+                    outline: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="">Global (All Lanes)</option>
+                  {pathStats.map(p => (
+                    <option key={p.path_id} value={p.path_id}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Stream */}
@@ -429,6 +483,179 @@ export default function Dashboard() {
               </div>
             )
           )}
+
+          {/* Spatial Heatmap */}
+          {tab === 'heatmap' && (
+            <div style={{ background: '#000', minHeight: 320, position: 'relative' }}>
+              {heatmap ? (
+                <div style={{ position: 'relative', width: '100%', overflow: 'hidden' }}>
+                  {/* Background snapshot */}
+                  <img
+                    src={trafficApi.getFrameUrl(videoId)}
+                    alt="Traffic frame snapshot"
+                    onLoad={(e) => {
+                      setHeatmapDimensions({
+                        width: e.target.naturalWidth || 1280,
+                        height: e.target.naturalHeight || 720
+                      });
+                    }}
+                    style={{ width: '100%', display: 'block', maxHeight: 580, objectFit: 'contain' }}
+                  />
+
+                  {/* 20x20 Density Matrix grid overlay */}
+                  {heatmap.density_matrix && (
+                    <div style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      height: '100%',
+                      display: 'grid',
+                      gridTemplateRows: `repeat(${heatmap.grid_shape?.[0] || 20}, 1fr)`,
+                      gridTemplateColumns: `repeat(${heatmap.grid_shape?.[1] || 20}, 1fr)`,
+                      pointerEvents: 'auto',
+                    }}>
+                      {heatmap.density_matrix.flatMap((row, rIdx) => 
+                        row.map((val, cIdx) => {
+                          // Compute cell background
+                          let bg = 'transparent';
+                          if (val > 0.02) {
+                            if (val < 0.3) bg = `rgba(0, 229, 255, ${0.15 + val * 0.55})`; // cyan
+                            else if (val < 0.7) bg = `rgba(232, 255, 71, ${0.2 + val * 0.6})`; // chartreuse/yellow
+                            else bg = `rgba(255, 59, 59, ${0.3 + val * 0.6})`; // dangerous red
+                          }
+
+                          return (
+                            <div
+                              key={`${rIdx}-${cIdx}`}
+                              className="heatmap-cell"
+                              style={{
+                                background: bg,
+                                border: val > 0.05 ? '1px dashed rgba(255, 255, 255, 0.08)' : 'none',
+                                cursor: 'crosshair',
+                              }}
+                              onMouseEnter={() => setHoveredCell({ r: rIdx, c: cIdx, val })}
+                              onMouseLeave={() => setHoveredCell(null)}
+                            />
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+
+                  {/* Pulsing hotspots overlay */}
+                  {heatmap.hotspots && heatmapDimensions.width > 0 && (
+                    heatmap.hotspots.map((spot, idx) => {
+                      const leftPct = (spot.x / heatmapDimensions.width) * 100;
+                      const topPct = (spot.y / heatmapDimensions.height) * 100;
+                      
+                      // Safeguard bounds
+                      if (leftPct < 0 || leftPct > 100 || topPct < 0 || topPct > 100) return null;
+
+                      return (
+                        <div
+                          key={`spot-${idx}`}
+                          className="hotspot-pulse"
+                          style={{
+                            left: `${leftPct}%`,
+                            top: `${topPct}%`,
+                            width: 14,
+                            height: 14,
+                          }}
+                          title={`Hotspot (Intensity: ${Math.round(spot.intensity * 100)}%)`}
+                        />
+                      );
+                    })
+                  )}
+
+                  {/* HUD & Selected Filter Info overlay */}
+                  <div style={{
+                    position: 'absolute', top: 12, left: 12,
+                    background: 'rgba(0,0,0,0.72)',
+                    border: '1px solid var(--border)',
+                    padding: '0.25rem 0.75rem',
+                    borderRadius: 'var(--radius)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.68rem', fontWeight: 500,
+                    color: 'var(--data)', letterSpacing: '0.06em',
+                    display: 'flex', alignItems: 'center', gap: '0.45rem',
+                    zIndex: 20
+                  }}>
+                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--data)', display: 'inline-block', animation: 'blink 1.2s infinite' }} />
+                    SPATIOTEMPORAL HEATMAP · 20x20 COORD MATRIX
+                  </div>
+
+                  {/* Cell Hover Stats overlay */}
+                  {hoveredCell && (
+                    <div style={{
+                      position: 'absolute', bottom: 12, right: 12,
+                      background: 'rgba(0,0,0,0.85)',
+                      border: '1px solid var(--border-accent)',
+                      padding: '0.5rem 0.85rem',
+                      borderRadius: 'var(--radius)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '0.72rem',
+                      color: 'var(--text-primary)',
+                      zIndex: 20,
+                      boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.2rem'
+                    }}>
+                      <div style={{ color: 'var(--accent)', fontWeight: 600 }}>CELL COORDINATES</div>
+                      <div>Grid: [{hoveredCell.r}, {hoveredCell.c}]</div>
+                      <div>Density: <span style={{ color: hoveredCell.val > 0.7 ? 'var(--danger)' : hoveredCell.val > 0.3 ? 'var(--warn)' : 'var(--data)' }}>{Math.round(hoveredCell.val * 100)}%</span></div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', height: 320, padding: '2rem', textAlign: 'center' }}>
+                  <AlertTriangle size={32} style={{ color: 'var(--text-dim)' }} />
+                  <h4 style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem' }}>No heatmap data found</h4>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', maxWidth: 360 }}>
+                    Please wait for background intelligence workers to populate the coordinate matrix database, or draw active lane gates if you haven't yet.
+                  </p>
+                  <button className="btn btn-secondary" style={{ fontSize: '0.75rem' }} onClick={() => fetchHeatmap(selectedLane)}>
+                    <RefreshCw size={13} /> Fetch Heatmap
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Heatmap Stats Panel ────────────────────────────────────────── */}
+      {tab === 'heatmap' && heatmap && (
+        <div className="card animate-slide-up" style={{ padding: '1.25rem 1.5rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.5rem' }}>
+          <div className="stat-cell">
+            <span className="stat-label">Analyzed Time Window</span>
+            <div className="stat-value" style={{ fontSize: '0.9rem', marginTop: '0.25rem', fontFamily: 'var(--font-mono)' }}>
+              {new Date(heatmap.time_window_start).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} - {new Date(heatmap.time_window_end).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+            </div>
+            <span className="stat-sub">30-minute rolling aggregate</span>
+          </div>
+          <div className="stat-cell">
+            <span className="stat-label">Grid Resolution</span>
+            <div className="stat-value" style={{ fontSize: '1.25rem', marginTop: '0.1rem' }}>
+              {heatmap.grid_shape?.[0]} &times; {heatmap.grid_shape?.[1]}
+            </div>
+            <span className="stat-sub">400 dynamic coordinate bins</span>
+          </div>
+          <div className="stat-cell">
+            <span className="stat-label">Detected Hotspots</span>
+            <div className="stat-value" style={{ fontSize: '1.25rem', marginTop: '0.1rem', color: 'var(--danger)' }}>
+              {heatmap.hotspots?.length || 0} Points
+            </div>
+            <span className="stat-sub">congestion zones (&gt;=75% density)</span>
+          </div>
+          <div className="stat-cell">
+            <span className="stat-label">Active Calibration</span>
+            <div className="stat-value" style={{ fontSize: '1.25rem', marginTop: '0.1rem', color: 'var(--ok)' }}>
+              Self-calibrating
+            </div>
+            <span className="stat-sub">based on track centroids scale</span>
+          </div>
         </div>
       )}
 
