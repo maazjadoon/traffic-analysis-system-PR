@@ -469,6 +469,34 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
                     x1, y1, x2, y2 = tracked.xyxy[idx]
                     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
 
+                    # Publish to trajectory_events Redis stream for live streams
+                    try:
+                        lane_id = ""
+                        for p in paths:
+                            if p.get("is_polygon", False):
+                                if point_in_polygon(cx, cy, p["coordinates"]):
+                                    lane_id = str(p["id"])
+                                    break
+                        redis_client.xadd(
+                            "trajectory_events",
+                            {
+                                "feed_id": str(video_id),
+                                "vehicle_id": str(t_id),
+                                "frame_id": str(frame_no),
+                                "timestamp_ms": str(int((frame_no / 30.0) * 1000)),
+                                "x": f"{cx:.3f}",
+                                "y": f"{cy:.3f}",
+                                "bbox_w": f"{float(x2 - x1):.3f}",
+                                "bbox_h": f"{float(y2 - y1):.3f}",
+                                "lane_id": lane_id,
+                                "vehicle_class": str(class_name)
+                            },
+                            maxlen=5000,
+                            approximate=True
+                        )
+                    except Exception as redis_err:
+                        print(f"[Redis Live Stream Warning] Failed to publish trajectory event: {redis_err}")
+
                     # ── Spatial containment & Line crossings ──────────────────
                     for p in paths:
                         is_poly = p.get("is_polygon", False)
@@ -1420,4 +1448,277 @@ async def run_testing_suite(video_id: UUID):
         raise HTTPException(status_code=500, detail=f"AI Testing Suite runner encountered an error: {str(e)}")
     finally:
         db_sync.close()
+
+
+# ---------------------------------------------------------------------------
+# OmniTraffic v2 Intelligence Endpoints
+# ---------------------------------------------------------------------------
+from pydantic import BaseModel
+from typing import Literal, List
+from fastapi import WebSocket, WebSocketDisconnect
+
+class SpeedRecord(BaseModel):
+    vehicle_id: str
+    speed_kmh: float
+    confidence: float
+    lane_id: Optional[str]
+
+class SpeedResponse(BaseModel):
+    feed_id: str
+    as_of_ms: int
+    vehicles: List[SpeedRecord]
+
+@router.get("/v2/speed/{feed_id}", response_model=SpeedResponse)
+async def get_v2_speed(
+    feed_id: UUID, 
+    lane_id: Optional[str] = Query(None), 
+    min_confidence: Optional[float] = Query(0.0), 
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve latest speed estimates for all active vehicles on a feed."""
+    query_str = """
+        SELECT DISTINCT ON (vehicle_id) vehicle_id, speed_kmh, confidence, lane_id, timestamp_ms
+        FROM vehicle_speed
+        WHERE feed_id = :feed_id
+    """
+    params = {"feed_id": str(feed_id)}
+    if lane_id:
+        query_str += " AND lane_id = :lane_id"
+        params["lane_id"] = lane_id
+    if min_confidence > 0.0:
+        query_str += " AND confidence >= :min_conf"
+        params["min_conf"] = min_confidence
+    query_str += " ORDER BY vehicle_id, created_at DESC"
+    
+    rows = (await db.execute(text(query_str), params)).fetchall()
+    
+    vehicles = []
+    as_of_ms = int(time.time() * 1000)
+    for r in rows:
+        vehicles.append(SpeedRecord(
+            vehicle_id=str(r[0]),
+            speed_kmh=float(r[1]),
+            confidence=float(r[2]),
+            lane_id=r[3]
+        ))
+        if r[4] > 0:
+            as_of_ms = int(r[4])
+            
+    return SpeedResponse(feed_id=str(feed_id), as_of_ms=as_of_ms, vehicles=vehicles)
+
+
+class QueueLaneRecord(BaseModel):
+    lane_id: str
+    vehicle_count: int
+    queue_length_m: float
+    queue_growth_rate: float
+    congestion_level: str
+
+class QueueResponse(BaseModel):
+    feed_id: str
+    snapshot_ts: datetime
+    lanes: List[QueueLaneRecord]
+
+@router.get("/v2/queue/{feed_id}", response_model=QueueResponse)
+async def get_v2_queue(feed_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Retrieve current queue state per lane for a specific feed."""
+    query_str = """
+        SELECT DISTINCT ON (lane_id) lane_id, vehicle_count, queue_length_m, queue_growth_rate, congestion_level, snapshot_ts
+        FROM lane_queue_state
+        WHERE feed_id = :feed_id
+        ORDER BY lane_id, snapshot_ts DESC
+    """
+    rows = (await db.execute(text(query_str), {"feed_id": str(feed_id)})).fetchall()
+    
+    if not rows:
+        raise HTTPException(status_code=404, detail="No queue snapshots generated yet.")
+        
+    lanes = []
+    snapshot_ts = datetime.utcnow()
+    for r in rows:
+        lanes.append(QueueLaneRecord(
+            lane_id=str(r[0]),
+            vehicle_count=int(r[1]),
+            queue_length_m=float(r[2]),
+            queue_growth_rate=float(r[3]),
+            congestion_level=r[4]
+        ))
+        snapshot_ts = r[5]
+        
+    return QueueResponse(feed_id=str(feed_id), snapshot_ts=snapshot_ts, lanes=lanes)
+
+
+class ForecastHorizonRecord(BaseModel):
+    horizon_minutes: int
+    predicted_count: int
+    congestion_level: str
+    confidence: float
+    lower_bound: int
+    upper_bound: int
+
+class ForecastResponse(BaseModel):
+    feed_id: str
+    lane_id: str
+    generated_at: datetime
+    forecast: List[ForecastHorizonRecord]
+
+@router.get("/v2/forecast/{feed_id}", response_model=ForecastResponse)
+async def get_v2_forecast(feed_id: UUID, lane_id: str, db: AsyncSession = Depends(get_db)):
+    """Retrieve traffic forecast counts for next 5/15/60 minutes."""
+    query_str = """
+        SELECT horizon_minutes, predicted_count, congestion_level, confidence, generated_at
+        FROM traffic_forecast
+        WHERE feed_id = :feed_id AND lane_id = :lane_id
+        ORDER BY generated_at DESC, horizon_minutes ASC
+        LIMIT 3
+    """
+    rows = (await db.execute(text(query_str), {"feed_id": str(feed_id), "lane_id": lane_id})).fetchall()
+    
+    if not rows:
+        raise HTTPException(status_code=422, detail="Insufficient history for forecasting on this lane.")
+        
+    forecasts = []
+    generated_at = datetime.utcnow()
+    for r in rows:
+        predicted = int(r[1])
+        # simple confidence bounds calculations
+        lower_b = max(0, int(predicted * (1.0 - (1.0 - r[3]) * 0.5)))
+        upper_b = int(predicted * (1.0 + (1.0 - r[3]) * 0.5))
+        forecasts.append(ForecastHorizonRecord(
+            horizon_minutes=int(r[0]),
+            predicted_count=predicted,
+            congestion_level=r[2],
+            confidence=float(r[3]),
+            lower_bound=lower_b,
+            upper_bound=upper_b
+        ))
+        generated_at = r[4]
+        
+    return ForecastResponse(feed_id=str(feed_id), lane_id=lane_id, generated_at=generated_at, forecast=forecasts)
+
+
+class HotspotPoint(BaseModel):
+    x: float
+    y: float
+    intensity: float
+    hotspot_type: str
+
+class HeatmapResponse(BaseModel):
+    feed_id: str
+    lane_id: Optional[str]
+    time_window_start: datetime
+    time_window_end: datetime
+    grid_shape: List[int]
+    density_matrix: List[List[float]]
+    hotspots: List[HotspotPoint]
+
+@router.get("/v2/heatmap/{feed_id}", response_model=HeatmapResponse)
+async def get_v2_heatmap(
+    feed_id: UUID, 
+    lane_id: Optional[str] = Query(None), 
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve latest spatial density matrix and hotspot coordinates."""
+    query_str = """
+        SELECT time_window_start, time_window_end, grid_rows, grid_cols, density_matrix, hotspot_coords
+        FROM trajectory_heatmap
+        WHERE feed_id = :feed_id
+    """
+    params = {"feed_id": str(feed_id)}
+    if lane_id:
+        query_str += " AND lane_id = :lane_id"
+        params["lane_id"] = lane_id
+    else:
+        query_str += " AND lane_id IS NULL"
+    query_str += " ORDER BY created_at DESC LIMIT 1"
+    
+    row = (await db.execute(text(query_str), params)).fetchone()
+    
+    if not row:
+        raise HTTPException(status_code=404, detail="Heatmap has not been generated yet.")
+        
+    import json
+    density = row[4]
+    if isinstance(density, str):
+        density = json.loads(density)
+    hotspots_raw = row[5]
+    if isinstance(hotspots_raw, str):
+        hotspots_raw = json.loads(hotspots_raw)
+        
+    hotspots = [
+        HotspotPoint(x=h["x"], y=h["y"], intensity=h["intensity"], hotspot_type=h["hotspot_type"])
+        for h in hotspots_raw
+    ]
+    
+    return HeatmapResponse(
+        feed_id=str(feed_id),
+        lane_id=lane_id,
+        time_window_start=row[0],
+        time_window_end=row[1],
+        grid_shape=[int(row[2]), int(row[3])],
+        density_matrix=density,
+        hotspots=hotspots
+    )
+
+
+# WebSocket connection manager to broadcast real-time updates to client dashboards
+class WebSocketManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast_json(self, message: dict):
+        for connection in self.active_connections:
+            try:
+                await connection.send_json(message)
+            except Exception:
+                pass
+
+ws_manager = WebSocketManager()
+
+@router.websocket("/ws/v2/intelligence/{feed_id}")
+async def websocket_v2_intelligence(websocket: WebSocket, feed_id: UUID):
+    """Pushes real-time speed, count, and queue updates to connected dashboard clients."""
+    await ws_manager.connect(websocket)
+    logger_ws = logging.getLogger("WS_Intelligence")
+    logger_ws.info(f"WebSocket client connected to feed: {feed_id}")
+    
+    # Run separate thread or check Redis Stream in a non-blocking way
+    redis_local = redis.from_url(settings.REDIS_URL)
+    stream_name = "intelligence_events"
+    
+    try:
+        # Resolve latest event ID to avoid reading stale old records on connect
+        stream_info = redis_local.xinfo_stream(stream_name) if redis_local.exists(stream_name) else None
+        last_id = stream_info[b"last-entry"][0].decode() if stream_info else "0-0"
+        
+        while True:
+            # Poll intelligence events from Redis
+            events = redis_local.xread({stream_name: last_id}, count=20, block=2000)
+            if events:
+                for _, messages in events:
+                    for msg_id, raw_msg in messages:
+                        last_id = msg_id.decode()
+                        event = {k.decode(): v.decode() for k, v in raw_msg.items()}
+                        
+                        # Filter by video/feed ID to isolate feed metrics
+                        if event.get("feed_id") == str(feed_id):
+                            await websocket.send_json(event)
+            # Send dynamic heartbeats to prevent connection timeouts
+            await websocket.send_json({"type": "heartbeat", "ts": time.time()})
+            await asyncio.sleep(0.5)
+            
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+        logger_ws.info(f"WebSocket client disconnected from feed: {feed_id}")
+    except Exception as e:
+        ws_manager.disconnect(websocket)
+        logger_ws.error(f"WebSocket execution exception: {e}")
+
 

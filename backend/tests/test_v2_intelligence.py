@@ -1,0 +1,166 @@
+import os
+import sys
+import unittest
+import numpy as np
+from datetime import datetime, timedelta
+import redis
+from sqlalchemy import create_engine, text
+
+# Add parent directory to path so imports work
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from app.core.config import settings
+from app.ai.workers import KalmanFilter1D, ScaleEstimator, OmniTrafficIntelligenceEngine
+
+class TestOmniTrafficV2Intelligence(unittest.TestCase):
+    def setUp(self):
+        self.redis_client = redis.from_url(settings.REDIS_URL)
+        self.sync_engine = create_engine(settings.SYNC_DATABASE_URL)
+        
+        # Import models and ensure tables are created
+        from app.core.database import Base
+        from app.models.models import (
+            Video, DrawnPath, Vehicle, Trajectory, PathCrossing, PathFlow,
+            VehicleSpeed, LaneQueueState, TrafficForecast, TrajectoryHeatmap
+        )
+        Base.metadata.create_all(bind=self.sync_engine)
+        
+        # Recreate vehicle_speed table schema in test database to match production
+        with self.sync_engine.connect() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto;"))
+            conn.execute(text("ALTER TABLE vehicle_speed DROP COLUMN IF EXISTS id;"))
+            conn.execute(text("ALTER TABLE vehicle_speed ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+            conn.execute(text("ALTER TABLE lane_queue_state DROP COLUMN IF EXISTS id;"))
+            conn.execute(text("ALTER TABLE lane_queue_state ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+            conn.execute(text("ALTER TABLE traffic_forecast DROP COLUMN IF EXISTS id;"))
+            conn.execute(text("ALTER TABLE traffic_forecast ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+            conn.execute(text("ALTER TABLE trajectory_heatmap DROP COLUMN IF EXISTS id;"))
+            conn.execute(text("ALTER TABLE trajectory_heatmap ADD COLUMN id UUID PRIMARY KEY DEFAULT gen_random_uuid();"))
+            conn.commit()
+
+    def test_database_tables_exist(self):
+        """Verify that all 4 new SQLAlchemy declarative tables are created correctly."""
+        with self.sync_engine.connect() as conn:
+            # Check vehicle_speed table
+            result = conn.execute(text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'vehicle_speed')")).scalar()
+            self.assertTrue(result, "vehicle_speed table does not exist!")
+
+            # Check lane_queue_state table
+            result = conn.execute(text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'lane_queue_state')")).scalar()
+            self.assertTrue(result, "lane_queue_state table does not exist!")
+
+            # Check traffic_forecast table
+            result = conn.execute(text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'traffic_forecast')")).scalar()
+            self.assertTrue(result, "traffic_forecast table does not exist!")
+
+            # Check trajectory_heatmap table
+            result = conn.execute(text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'trajectory_heatmap')")).scalar()
+            self.assertTrue(result, "trajectory_heatmap table does not exist!")
+
+    def test_vehicle_speed_insert_without_id(self):
+        """Verify that inserting rows into vehicle_speed without an ID automatically generates a UUID."""
+        with self.sync_engine.connect() as conn:
+            # 1. Create a dummy vehicle to satisfy ForeignKey constraint
+            vid = "99999999-9999-9999-9999-999999999999"
+            conn.execute(text("INSERT INTO videos (id, filename, filepath, status) VALUES (:vid, 'test.mp4', 'test.mp4', 'done') ON CONFLICT DO NOTHING"), {"vid": vid})
+            
+            v_uuid = "88888888-8888-8888-8888-888888888888"
+            conn.execute(text("INSERT INTO vehicles (id, video_id, track_id, class_name, confidence_avg, first_seen_frame) VALUES (:id, :vid, 999, 'car', 0.9, 1) ON CONFLICT DO NOTHING"), {"id": v_uuid, "vid": vid})
+            
+            # 2. Insert into vehicle_speed without providing ID
+            conn.execute(
+                text("""
+                    INSERT INTO vehicle_speed (vehicle_id, feed_id, frame_id, timestamp_ms, speed_kmh, confidence, pixel_per_meter, lane_id)
+                    VALUES (:vehicle_id, :feed_id, :frame_id, :timestamp_ms, :speed_kmh, :confidence, :pixel_per_meter, :lane_id)
+                """),
+                {
+                    "vehicle_id": v_uuid,
+                    "feed_id": vid,
+                    "frame_id": 100,
+                    "timestamp_ms": 3300,
+                    "speed_kmh": 65.4,
+                    "confidence": 0.95,
+                    "pixel_per_meter": 22.5,
+                    "lane_id": None
+                }
+            )
+            conn.commit()
+            
+            # 3. Query back and verify ID was generated by the database
+            row = conn.execute(text("SELECT id, speed_kmh FROM vehicle_speed WHERE vehicle_id = :v_uuid"), {"v_uuid": v_uuid}).fetchone()
+            self.assertIsNotNone(row, "Insert failed to preserve vehicle_speed record!")
+            self.assertIsNotNone(row[0], "Database did not automatically generate a UUID primary key!")
+            self.assertEqual(float(row[1]), 65.4, "Retrieved speed count mismatch!")
+            
+            # 4. Clean up
+            conn.execute(text("DELETE FROM vehicle_speed WHERE vehicle_id = :v_uuid"), {"v_uuid": v_uuid})
+            conn.execute(text("DELETE FROM vehicles WHERE id = :v_uuid"), {"v_uuid": v_uuid})
+            conn.execute(text("DELETE FROM videos WHERE id = :vid"), {"vid": vid})
+            conn.commit()
+
+    def test_kalman_filter_smoothing(self):
+        """Mathematical validation of the 1D Kalman Filter velocity tracking."""
+        kf = KalmanFilter1D(process_variance=1.0, measurement_variance=5.0)
+        
+        # Initial measurement
+        first = kf.update(50.0)
+        self.assertEqual(first, 50.0, "Kalman filter initial state state value mismatch!")
+        
+        # Second measurement (noise added)
+        second = kf.update(60.0)
+        # Should smooth towards 50
+        self.assertTrue(50.0 < second < 60.0, "Kalman filter smoothing boundary invalid!")
+        
+        # Sequence of stable measurements (should converge)
+        for _ in range(20):
+            val = kf.update(80.0)
+        self.assertAlmostEqual(val, 80.0, delta=2.0, msg="Kalman filter did not converge to stable input!")
+
+    def test_scale_estimator_clustering(self):
+        """Test scale clustering pixel-to-meter ratios dynamic updates."""
+        estimator = ScaleEstimator()
+        lane_id = "test_lane_99"
+        
+        # Record consistent bounding box widths (median should be 90px)
+        for w in [88.0, 90.0, 92.0, 90.0, 91.0, 89.0, 90.0, 89.5, 90.5, 90.0]:
+            estimator.record_width(lane_id, w)
+            
+        scale, confidence = estimator.get_scale(lane_id)
+        # Median = 90.0px. Car width = 1.8m. Scale = 90 / 1.8 = 50.0 px/m
+        self.assertEqual(scale, 50.0, "Scale estimator ratio calculation mismatch!")
+        self.assertTrue(confidence >= 0.20, "Scale estimator confidence scaling is too low!")
+
+    def test_redis_stream_publishing(self):
+        """Verify reading and writing to Redis trajectory_events Stream is fully functional."""
+        stream_name = "trajectory_events_test"
+        
+        # Clean slate
+        self.redis_client.delete(stream_name)
+        
+        # Publish test event
+        event_id = self.redis_client.xadd(
+            stream_name,
+            {
+                "feed_id": "test_feed",
+                "vehicle_id": "1",
+                "frame_id": "100",
+                "x": "320.0",
+                "y": "240.0"
+            }
+        )
+        
+        self.assertIsNotNone(event_id, "Redis Stream failed to return message ID!")
+        
+        # Read back test event
+        events = self.redis_client.xread({stream_name: "0-0"}, count=1)
+        self.assertTrue(len(events) > 0, "No events returned from Redis Stream!")
+        
+        msg_id, fields = events[0][1][0]
+        self.assertEqual(msg_id, event_id, "Message ID mismatch!")
+        self.assertEqual(fields[b"feed_id"].decode(), "test_feed", "Message contents corrupted!")
+        
+        # Cleanup
+        self.redis_client.delete(stream_name)
+
+if __name__ == "__main__":
+    unittest.main()

@@ -798,6 +798,35 @@ class TrafficPipeline:
                             "timestamp_ms": timestamp_ms
                         })
 
+                    # Publish to trajectory_events Redis stream
+                    try:
+                        lane_id = ""
+                        for p in self.paths:
+                            if p.get("is_polygon", False):
+                                if self.point_in_polygon(cx, cy, p["coordinates"]):
+                                    lane_id = str(p["id"])
+                                    break
+                        self.redis_client.xadd(
+                            "trajectory_events",
+                            {
+                                "feed_id": str(self.video_id),
+                                "vehicle_id": str(tracker_id),
+                                "frame_id": str(frame_no),
+                                "timestamp_ms": str(timestamp_ms),
+                                "x": f"{cx:.3f}",
+                                "y": f"{cy:.3f}",
+                                "bbox_w": f"{float(x2 - x1):.3f}",
+                                "bbox_h": f"{float(y2 - y1):.3f}",
+                                "lane_id": lane_id,
+                                "vehicle_class": str(class_name)
+                            },
+                            maxlen=5000,
+                            approximate=True
+                        )
+                    except Exception as redis_err:
+                        print(f"[Redis Stream Warning] Failed to publish trajectory event: {redis_err}")
+
+
                     # Spatial Zoning containment vs Line Crossing
                     for p in self.paths:
                         is_poly = p.get("is_polygon", False)
