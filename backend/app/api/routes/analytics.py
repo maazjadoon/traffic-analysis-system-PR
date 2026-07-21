@@ -36,7 +36,7 @@ from app.schemas.schemas import (
 )
 
 router = APIRouter()
-redis_client = redis.from_url(settings.REDIS_URL)
+redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
 
 # Synchronous engine used by the streaming detection endpoint (runs outside async context)
 _sync_engine = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
@@ -684,7 +684,10 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
         sahi_slice_size,
         sahi_overlap_ratio,
         sahi_target_classes,
-        sahi_frame_interval
+        sahi_frame_interval,
+        sahi_tiles_processed,
+        sahi_extra_detections,
+        avg_sahi_overhead_ms
     ) 
     VALUES (
         :id,
@@ -700,7 +703,10 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
         640,
         0.2,
         'motorcycle,bicycle,pedestrian',
-        2
+        2,
+        0,
+        0,
+        0.0
     )
 """)
 
@@ -1690,7 +1696,7 @@ async def websocket_v2_intelligence(websocket: WebSocket, feed_id: UUID):
     logger_ws.info(f"WebSocket client connected to feed: {feed_id}")
     
     # Run separate thread or check Redis Stream in a non-blocking way
-    redis_local = redis.from_url(settings.REDIS_URL)
+    redis_local = redis.from_url(settings.REDIS_URL, protocol=2)
     stream_name = "intelligence_events"
     
     try:

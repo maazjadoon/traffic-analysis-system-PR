@@ -42,7 +42,7 @@ class TrafficPipeline:
         self.db = db_session
         
         # Redis client for real-time progress & flow counter caching
-        self.redis_client = redis.from_url(settings.REDIS_URL)
+        self.redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
         
         # Ingest dynamic settings from database row
         self.video_settings = self._load_video_settings()

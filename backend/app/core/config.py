@@ -8,11 +8,11 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL", 
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/traffic_db"
+        "postgresql+asyncpg://postgres:jadoon123@localhost:5433/traffic_db"
     )
     SYNC_DATABASE_URL: str = os.getenv(
         "SYNC_DATABASE_URL", 
-        "postgresql://postgres:postgres@localhost:5432/traffic_db"
+        "postgresql://postgres:jadoon123@localhost:5433/traffic_db"
     )
     
     # Redis & Celery

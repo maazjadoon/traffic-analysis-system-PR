@@ -93,7 +93,7 @@ class KalmanFilter1D:
 
 class OmniTrafficIntelligenceEngine:
     def __init__(self):
-        self.redis_client = redis.from_url(settings.REDIS_URL)
+        self.redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
         self.sync_engine = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
         self.Session = sessionmaker(autocommit=False, autoflush=False, bind=self.sync_engine)
         
