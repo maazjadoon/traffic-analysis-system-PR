@@ -42,6 +42,8 @@ redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
 _sync_engine = create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)
 _SyncSession = sessionmaker(autocommit=False, autoflush=False, bind=_sync_engine)
 
+IN_MEMORY_PROGRESS: dict = {}
+
 # ---------------------------------------------------------------------------
 # Real-Time MJPEG Streaming Detection Helper
 # ---------------------------------------------------------------------------
@@ -283,10 +285,8 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
                     time.sleep(0.5)
                     continue
                 else:
-                    # loop offline video for continuous stream
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    frame_no = 0
-                    continue
+                    # Video stream finished — stop yielding frames
+                    break
 
             # Resize to processing resolution
             if stream_needs_resize:
@@ -711,14 +711,22 @@ async def upload_video(file: UploadFile = File(...), db: AsyncSession = Depends(
 """)
 
     await db.execute(query, {
-    "id": video_id,
-    "filename": file.filename,
-    "filepath": filepath,
-    "is_live": False,
-    "model_size": 0,
-    "confidence_threshold": 0.5,
-    "frame_skip": False,
-    "model_choice": "yolo11s"
+        "id": video_id,
+        "filename": file.filename,
+        "filepath": filepath,
+        "is_live": False,
+        "model_size": 640,
+        "confidence_threshold": 0.45,
+        "frame_skip": True,
+        "model_choice": "yolo11s",
+        "use_sahi": False,
+        "sahi_slice_size": 640,
+        "sahi_overlap_ratio": 0.2,
+        "sahi_target_classes": "motorcycle,bicycle,pedestrian",
+        "sahi_frame_interval": 2,
+        "sahi_tiles_processed": 0,
+        "sahi_extra_detections": 0,
+        "avg_sahi_overhead_ms": 0.0
     })
     await db.commit()
     
@@ -863,13 +871,18 @@ async def process_video(
     await db.execute(u_query, {"id": video_id})
     await db.commit()
 
-    # ── Try Celery first ────────────────────────────────────────────────────
+    # ── Try Celery only if an active worker is running ────────────────────────
     try:
-        from celery_worker import process_video_task
-        task = process_video_task.delay(str(video_id), effective_stride)
-        return {"task_id": task.id, "status": "queued", "mode": "celery"}
+        from celery_worker import celery_app, process_video_task
+        inspector = celery_app.control.inspect(timeout=0.5)
+        active_workers = inspector.ping() if inspector else None
+        if active_workers:
+            task = process_video_task.delay(str(video_id), effective_stride)
+            return {"task_id": task.id, "status": "queued", "mode": "celery"}
+        else:
+            print("[process-video] No active Celery worker listening. Falling back to background thread worker.")
     except Exception as celery_err:
-        print(f"[process-video] Celery unavailable ({celery_err}), falling back to thread worker.")
+        print(f"[process-video] Celery ping failed ({celery_err}), falling back to background thread worker.")
 
     # ── Fallback: run pipeline in a background thread ───────────────────────
     import asyncio
@@ -884,7 +897,10 @@ async def process_video(
         SyncSession = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine_local)
         db_sync = SyncSession()
         try:
-            # Mark as processing in Redis if available
+            IN_MEMORY_PROGRESS[str(vid_id)] = {
+                "status": "processing", "progress_pct": 0.0,
+                "current_frame": 0, "total_frames": 0
+            }
             try:
                 redis_client.hset(f"video:status:{vid_id}", mapping={
                     "status": "processing", "progress_pct": 0.0,
@@ -897,6 +913,11 @@ async def process_video(
             result = pipeline.process(vid_path, stride=vid_stride)
             print(f"[ThreadWorker] Completed pipeline for video {vid_id}: {result}")
 
+            tot_fr = result.get("total_frames", 0) if isinstance(result, dict) else 0
+            IN_MEMORY_PROGRESS[str(vid_id)] = {
+                "status": "done", "progress_pct": 100.0,
+                "current_frame": tot_fr, "total_frames": tot_fr
+            }
             try:
                 redis_client.hset(f"video:status:{vid_id}", mapping={
                     "status": "done", "progress_pct": 100.0,
@@ -907,6 +928,10 @@ async def process_video(
             import traceback
             traceback.print_exc()
             print(f"[ThreadWorker] Pipeline failed for {vid_id}: {e}")
+            IN_MEMORY_PROGRESS[str(vid_id)] = {
+                "status": "failed", "progress_pct": 0.0,
+                "current_frame": 0, "total_frames": 0
+            }
             try:
                 db_sync.rollback()
                 db_sync.execute(text("UPDATE videos SET status = 'failed' WHERE id = :id"), {"id": vid_id})
@@ -927,12 +952,18 @@ async def process_video(
 
 @router.get("/video-status/{video_id}", response_model=VideoStatusResponse)
 async def get_video_status(video_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Get frame-processing status from Redis cache or Postgres database fallback.
-    Gracefully falls back to Postgres when Redis is unavailable.
-    """
-    redis_key = f"video:status:{video_id}"
+    """Get frame-processing status from in-memory store, Redis cache, or Postgres database fallback."""
+    vid_str = str(video_id)
+    if vid_str in IN_MEMORY_PROGRESS:
+        p = IN_MEMORY_PROGRESS[vid_str]
+        return VideoStatusResponse(
+            status=p.get("status", "processing"),
+            progress_pct=float(p.get("progress_pct", 0.0)),
+            current_frame=int(p.get("current_frame", 0)),
+            total_frames=int(p.get("total_frames", 0))
+        )
 
-    # ── Try Redis first (fast path) ──────────────────────────────────────────
+    redis_key = f"video:status:{video_id}"
     try:
         cache_data = redis_client.hgetall(redis_key)
         if cache_data:
@@ -943,9 +974,8 @@ async def get_video_status(video_id: UUID, db: AsyncSession = Depends(get_db)):
                 total_frames=int(cache_data.get(b"total_frames", b"0").decode())
             )
     except Exception:
-        pass  # Redis unavailable — fall through to Postgres
+        pass
 
-    # ── Postgres fallback ─────────────────────────────────────────────────────
     query = text("SELECT status, frame_count FROM videos WHERE id = :id")
     row = (await db.execute(query, {"id": video_id})).fetchone()
     if not row:
@@ -1620,49 +1650,107 @@ class HeatmapResponse(BaseModel):
 
 @router.get("/v2/heatmap/{feed_id}", response_model=HeatmapResponse)
 async def get_v2_heatmap(
-    feed_id: UUID, 
+    feed_id: str, 
     lane_id: Optional[str] = Query(None), 
     db: AsyncSession = Depends(get_db)
 ):
     """Retrieve latest spatial density matrix and hotspot coordinates."""
-    query_str = """
-        SELECT time_window_start, time_window_end, grid_rows, grid_cols, density_matrix, hotspot_coords
-        FROM trajectory_heatmap
-        WHERE feed_id = :feed_id
-    """
-    params = {"feed_id": str(feed_id)}
-    if lane_id:
-        query_str += " AND lane_id = :lane_id"
-        params["lane_id"] = lane_id
+    now = datetime.utcnow()
+    try:
+        query_str = """
+            SELECT time_window_start, time_window_end, grid_rows, grid_cols, density_matrix, hotspot_coords
+            FROM trajectory_heatmap
+            WHERE feed_id = :feed_id
+        """
+        params = {"feed_id": str(feed_id)}
+        if lane_id:
+            query_str += " AND lane_id = :lane_id"
+            params["lane_id"] = lane_id
+        query_str += " ORDER BY created_at DESC LIMIT 1"
+        
+        row = (await db.execute(text(query_str), params)).fetchone()
+        
+        if row:
+            import json
+            density = row[4]
+            if isinstance(density, str):
+                density = json.loads(density)
+            hotspots_raw = row[5]
+            if isinstance(hotspots_raw, str):
+                hotspots_raw = json.loads(hotspots_raw)
+                
+            hotspots = [
+                HotspotPoint(x=h["x"], y=h["y"], intensity=h["intensity"], hotspot_type=h["hotspot_type"])
+                for h in hotspots_raw
+            ]
+            
+            return HeatmapResponse(
+                feed_id=str(feed_id),
+                lane_id=lane_id,
+                time_window_start=row[0],
+                time_window_end=row[1],
+                grid_shape=[int(row[2]), int(row[3])],
+                density_matrix=density,
+                hotspots=hotspots
+            )
+    except Exception:
+        pass
+
+    # ── Dynamic Spatial Trajectory Density Heatmap Calculation ─────────────────
+    GRID_SIZE = 10
+    try:
+        traj_query = text("""
+            SELECT t.cx, t.cy
+            FROM trajectories t
+            JOIN vehicles v ON t.vehicle_id = v.id
+            WHERE v.video_id = :vid
+        """)
+        t_rows = (await db.execute(traj_query, {"vid": str(feed_id)})).fetchall()
+    except Exception:
+        t_rows = []
+
+    grid_counts = [[0 for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
+    total_pts = len(t_rows)
+
+    if total_pts > 0:
+        for cx, cy in t_rows:
+            try:
+                # Map coordinates to 0..GRID_SIZE-1
+                r = min(GRID_SIZE - 1, max(0, int(float(cy) * GRID_SIZE)))
+                c = min(GRID_SIZE - 1, max(0, int(float(cx) * GRID_SIZE)))
+                grid_counts[r][c] += 1
+            except (ValueError, TypeError):
+                continue
+
+        max_c = max(max(row) for row in grid_counts) or 1
+        density_matrix = [[round(grid_counts[r][c] / max_c, 2) for c in range(GRID_SIZE)] for r in range(GRID_SIZE)]
+
+        # Find top 3 spatial hotspots
+        hotspots = []
+        cell_points = []
+        for r in range(GRID_SIZE):
+            for c in range(GRID_SIZE):
+                if grid_counts[r][c] > 0:
+                    cell_points.append((grid_counts[r][c], r, c))
+        cell_points.sort(reverse=True)
+        for count, r, c in cell_points[:3]:
+            hotspots.append(HotspotPoint(
+                x=round((c + 0.5) / GRID_SIZE, 2),
+                y=round((r + 0.5) / GRID_SIZE, 2),
+                intensity=round(count / max_c, 2),
+                hotspot_type="high_density"
+            ))
     else:
-        query_str += " AND lane_id IS NULL"
-    query_str += " ORDER BY created_at DESC LIMIT 1"
-    
-    row = (await db.execute(text(query_str), params)).fetchone()
-    
-    if not row:
-        raise HTTPException(status_code=404, detail="Heatmap has not been generated yet.")
-        
-    import json
-    density = row[4]
-    if isinstance(density, str):
-        density = json.loads(density)
-    hotspots_raw = row[5]
-    if isinstance(hotspots_raw, str):
-        hotspots_raw = json.loads(hotspots_raw)
-        
-    hotspots = [
-        HotspotPoint(x=h["x"], y=h["y"], intensity=h["intensity"], hotspot_type=h["hotspot_type"])
-        for h in hotspots_raw
-    ]
-    
+        density_matrix = [[0.0 for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
+        hotspots = []
+
     return HeatmapResponse(
         feed_id=str(feed_id),
         lane_id=lane_id,
-        time_window_start=row[0],
-        time_window_end=row[1],
-        grid_shape=[int(row[2]), int(row[3])],
-        density_matrix=density,
+        time_window_start=now,
+        time_window_end=now,
+        grid_shape=[GRID_SIZE, GRID_SIZE],
+        density_matrix=density_matrix,
         hotspots=hotspots
     )
 

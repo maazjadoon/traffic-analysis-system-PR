@@ -7,7 +7,7 @@ import { useApp } from '../../context/AppContext';
 import { trafficApi } from '../../services/api';
 import {
   Download, RefreshCw, Radio, Film, AlertTriangle,
-  TrendingUp, Gauge, Award, Check, Flame
+  TrendingUp, Gauge, Award, Check, Flame, Play, Pause
 } from 'lucide-react';
 
 /* ─── Chart palette — Sleek cyber design ──────────────────────────────────── */
@@ -101,6 +101,7 @@ export default function Dashboard() {
 
   // Active Classes Filtering Checklist
   const [activeClasses, setActiveClasses] = useState(new Set(['car', 'truck', 'taxi', 'motorcycle', 'bicycle', 'pedestrian']));
+  const [isStreamPaused, setIsStreamPaused] = useState(false);
 
   const toggleClass = (clsId) => {
     setActiveClasses(prev => {
@@ -156,9 +157,10 @@ export default function Dashboard() {
   useEffect(() => {
     refresh();
     if (!polling) return;
-    const id = setInterval(refresh, 8000);
+    const intervalMs = status?.status === 'processing' || status?.status === 'pending' ? 1500 : 5000;
+    const id = setInterval(refresh, intervalMs);
     return () => clearInterval(id);
-  }, [videoId, polling]);
+  }, [videoId, polling, status?.status]);
 
   useEffect(() => {
     if (tab === 'stream') setStreamError(false);
@@ -403,6 +405,19 @@ export default function Dashboard() {
                     <RefreshCw size={13} /> Retry
                   </button>
                 </div>
+              ) : isStreamPaused ? (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1rem', height: 360, background: '#080c14' }}>
+                  <div style={{ width: 54, height: 54, borderRadius: '50%', background: 'rgba(255, 255, 255, 0.05)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--data)' }}>
+                    <Pause size={24} />
+                  </div>
+                  <div style={{ textAlign: 'center' }}>
+                    <h4 style={{ fontFamily: 'var(--font-mono)', fontSize: '0.92rem', color: 'var(--text-primary)' }}>Live Stream Paused</h4>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.78rem', marginTop: '0.2rem' }}>Network stream disconnected to conserve CPU & bandwidth</p>
+                  </div>
+                  <button className="btn btn-primary" style={{ fontSize: '0.78rem', gap: '0.5rem', padding: '0.5rem 1.25rem' }} onClick={() => setIsStreamPaused(false)}>
+                    <Play size={14} /> Resume Live Stream
+                  </button>
+                </div>
               ) : (
                 <img
                   ref={imgRef}
@@ -423,12 +438,34 @@ export default function Dashboard() {
                   borderRadius: 'var(--radius)',
                   fontFamily: 'var(--font-mono)',
                   fontSize: '0.68rem', fontWeight: 500,
-                  color: 'var(--data)', letterSpacing: '0.06em',
+                  color: isStreamPaused ? 'var(--text-secondary)' : 'var(--data)', letterSpacing: '0.06em',
                   display: 'flex', alignItems: 'center', gap: '0.4rem',
+                  zIndex: 5
                 }}>
-                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--data)', display: 'inline-block', animation: 'blink 1.2s infinite' }} />
-                  YOLO11 · BYTETRACK · MJPEG
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: isStreamPaused ? 'var(--text-dim)' : 'var(--data)', display: 'inline-block', animation: isStreamPaused ? 'none' : 'blink 1.2s infinite' }} />
+                  {isStreamPaused ? 'STREAM PAUSED' : 'YOLO11 · BYTETRACK · MJPEG'}
                 </div>
+              )}
+
+              {/* Stream Play / Stop toggle button */}
+              {!streamError && (
+                <button
+                  onClick={() => setIsStreamPaused(prev => !prev)}
+                  className="btn btn-secondary"
+                  style={{
+                    position: 'absolute', top: 12, right: 12,
+                    background: 'rgba(0,0,0,0.85)',
+                    border: '1px solid var(--border)',
+                    fontSize: '0.72rem', gap: '0.4rem',
+                    zIndex: 10, cursor: 'pointer'
+                  }}
+                >
+                  {isStreamPaused ? (
+                    <><Play size={13} style={{ color: 'var(--data)' }} /> Play Stream</>
+                  ) : (
+                    <><Pause size={13} style={{ color: 'var(--danger)' }} /> Stop Stream</>
+                  )}
+                </button>
               )}
             </div>
           )}
@@ -468,17 +505,15 @@ export default function Dashboard() {
                     The pipeline is encoding bounding boxes and gate counts into H.264.<br />
                     Switch to the <strong>Live Stream</strong> tab to watch in real time.
                   </p>
-                  {isProcessing && status?.total_frames > 0 && (
-                    <div style={{ marginTop: '1.25rem', width: 360, maxWidth: '100%' }}>
-                      <div className="progress-track">
-                        <div className="progress-fill" style={{ width: `${status.progress_pct}%`, transition: 'width 0.8s ease' }} />
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem', fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
-                        <span>Frame {status.current_frame} / {status.total_frames}</span>
-                        <span style={{ color: 'var(--accent)' }}>{status.progress_pct}%</span>
-                      </div>
+                  <div style={{ marginTop: '1.25rem', width: 360, maxWidth: '100%', marginInline: 'auto' }}>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${status?.progress_pct || (isProcessing ? 10 : 0)}%`, transition: 'width 0.8s ease' }} />
                     </div>
-                  )}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem', fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                      <span>{status?.total_frames > 0 ? `Frame ${status.current_frame || 0} / ${status.total_frames}` : 'Processing video frames...'}</span>
+                      <span style={{ color: 'var(--accent)' }}>{status?.progress_pct || 0}%</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             )

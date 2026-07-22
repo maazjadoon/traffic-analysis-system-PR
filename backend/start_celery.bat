@@ -1,17 +1,10 @@
 @echo off
 REM ──────────────────────────────────────────────────────────────────────────
 REM  start_celery.bat  —  Start Celery worker for Traffic Analysis System
-REM
-REM  Prerequisites (run from the backend\ directory):
-REM    1. venv\Scripts\activate  (or your virtualenv)
-REM    2. PostgreSQL must be running on localhost:5432
-REM    3. Redis must be running on localhost:6379
-REM       Start Redis:  docker run -d -p 6379:6379 redis:7-alpine
 REM ──────────────────────────────────────────────────────────────────────────
 
-REM Set environment variables for local development
-set DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/traffic_db
-set SYNC_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/traffic_db
+set DATABASE_URL=postgresql+asyncpg://postgres:jadoon123@localhost:5433/traffic_db
+set SYNC_DATABASE_URL=postgresql://postgres:jadoon123@localhost:5433/traffic_db
 set REDIS_URL=redis://localhost:6379/0
 set YOLO_MODEL=yolo11m.pt
 set CONFIDENCE_THRESHOLD=0.45
@@ -20,24 +13,23 @@ set UPLOAD_DIR=storage/videos
 set FIRST_FRAME_DIR=storage/frames
 set PYTHONPATH=%~dp0
 
+set VENV_PYTHON=D:\Labs\ANN\venv3.10\Scripts\python.exe
+
+if not exist "%VENV_PYTHON%" (
+    if exist "%~dp0..\..\venv3.10\Scripts\python.exe" (
+        set VENV_PYTHON=%~dp0..\..\venv3.10\Scripts\python.exe
+    ) else (
+        set VENV_PYTHON=python
+    )
+)
+
 echo.
 echo  ╔══════════════════════════════════════════════════════════╗
 echo  ║        OmniTraffic — Celery Worker Startup               ║
+echo  ║  DB Port: 5433 (PostgreSQL)                              ║
 echo  ║  Broker : %REDIS_URL%                      ║
-echo  ║  Stride : Every %FRAME_STRIDE% frames (override: set FRAME_STRIDE=N) ║
+echo  ║  Python : %VENV_PYTHON%               ║
 echo  ╚══════════════════════════════════════════════════════════╝
 echo.
 
-REM Activate venv if it exists
-if exist "venv\Scripts\activate.bat" (
-    call venv\Scripts\activate.bat
-    echo  [OK] Virtualenv activated
-) else (
-    echo  [WARN] No venv found, using system Python
-)
-
-echo  [>>] Starting Celery worker with 1 concurrent process...
-echo       Press Ctrl+C to stop.
-echo.
-
-celery -A celery_worker.celery_app worker --loglevel=info --concurrency=1 --pool=solo
+"%VENV_PYTHON%" -m celery -A celery_worker.celery_app worker --loglevel=info --concurrency=1 --pool=solo

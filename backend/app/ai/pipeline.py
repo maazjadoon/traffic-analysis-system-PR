@@ -41,8 +41,11 @@ class TrafficPipeline:
         self.video_id = video_id
         self.db = db_session
         
-        # Redis client for real-time progress & flow counter caching
-        self.redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
+        # Redis client for real-time progress & flow counter caching (optional)
+        try:
+            self.redis_client = redis.from_url(settings.REDIS_URL, protocol=2)
+        except Exception:
+            self.redis_client = None
         
         # Ingest dynamic settings from database row
         self.video_settings = self._load_video_settings()
@@ -234,32 +237,37 @@ class TrafficPipeline:
         return paths
 
     def _update_progress(self, current_frame: int, total_frames: int, status: str = "processing"):
-        """Save job state in Redis for API endpoints to read"""
+        """Save job state in memory & Redis for API endpoints to read"""
         try:
             progress_pct = round((current_frame / max(1, total_frames)) * 100, 2)
-            redis_key = f"video:status:{self.video_id}"
-            self.redis_client.hset(redis_key, mapping={
+            from app.api.routes.analytics import IN_MEMORY_PROGRESS
+            IN_MEMORY_PROGRESS[str(self.video_id)] = {
                 "status": status,
                 "progress_pct": progress_pct,
                 "current_frame": current_frame,
                 "total_frames": total_frames
-            })
-            self.redis_client.expire(redis_key, 86400) # Expire status keys after 24 hrs
-        except Exception as redis_err:
-            print(f"[Redis Warning] Progress cache update failed: {redis_err}")
+            }
+            if hasattr(self, 'redis_client') and self.redis_client:
+                redis_key = f"video:status:{self.video_id}"
+                self.redis_client.hset(redis_key, mapping={
+                    "status": status,
+                    "progress_pct": progress_pct,
+                    "current_frame": current_frame,
+                    "total_frames": total_frames
+                })
+        except Exception:
+            pass
 
     def _increment_redis_count(self, path_id: UUID, direction: str, class_name: str):
-        """Update crossing metric counts in Redis cache for instantaneous reads"""
+        """Update crossing metric counts safely if Redis client exists"""
         try:
-            # Global counter per path + direction
-            path_flow_key = f"traffic:count:{self.video_id}:{path_id}:{direction}"
-            self.redis_client.incr(path_flow_key)
-            
-            # Grouped class breakdown counter per path + direction
-            class_flow_key = f"traffic:count:{self.video_id}:{path_id}:{direction}:{class_name}"
-            self.redis_client.incr(class_flow_key)
-        except Exception as redis_err:
-            print(f"[Redis Warning] Count increment failed: {redis_err}")
+            if hasattr(self, 'redis_client') and self.redis_client:
+                path_flow_key = f"traffic:count:{self.video_id}:{path_id}:{direction}"
+                self.redis_client.incr(path_flow_key)
+                class_flow_key = f"traffic:count:{self.video_id}:{path_id}:{direction}:{class_name}"
+                self.redis_client.incr(class_flow_key)
+        except Exception:
+            pass
 
     def _merge_re_id_gaps(self, new_track_id: int, start_cx: float, start_cy: float, class_name: str, current_frame: int) -> int:
         """
