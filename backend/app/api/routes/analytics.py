@@ -1713,11 +1713,20 @@ async def get_v2_heatmap(
     total_pts = len(t_rows)
 
     if total_pts > 0:
+        all_x = [float(row[0]) for row in t_rows if row[0] is not None]
+        all_y = [float(row[1]) for row in t_rows if row[1] is not None]
+        max_x = max(all_x) if all_x else 1.0
+        max_y = max(all_y) if all_y else 1.0
+
+        scale_x = max_x if max_x > 1.0 else 1.0
+        scale_y = max_y if max_y > 1.0 else 1.0
+
         for cx, cy in t_rows:
             try:
-                # Map coordinates to 0..GRID_SIZE-1
-                r = min(GRID_SIZE - 1, max(0, int(float(cy) * GRID_SIZE)))
-                c = min(GRID_SIZE - 1, max(0, int(float(cx) * GRID_SIZE)))
+                norm_x = float(cx) / scale_x
+                norm_y = float(cy) / scale_y
+                r = min(GRID_SIZE - 1, max(0, int(norm_y * GRID_SIZE)))
+                c = min(GRID_SIZE - 1, max(0, int(norm_x * GRID_SIZE)))
                 grid_counts[r][c] += 1
             except (ValueError, TypeError):
                 continue

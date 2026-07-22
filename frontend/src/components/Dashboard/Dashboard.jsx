@@ -579,10 +579,10 @@ export default function Dashboard() {
                   )}
 
                   {/* Pulsing hotspots overlay */}
-                  {heatmap.hotspots && heatmapDimensions.width > 0 && (
+                  {heatmap.hotspots && (
                     heatmap.hotspots.map((spot, idx) => {
-                      const leftPct = (spot.x / heatmapDimensions.width) * 100;
-                      const topPct = (spot.y / heatmapDimensions.height) * 100;
+                      const leftPct = spot.x <= 1.0 ? spot.x * 100 : (spot.x / (heatmapDimensions.width || 1)) * 100;
+                      const topPct = spot.y <= 1.0 ? spot.y * 100 : (spot.y / (heatmapDimensions.height || 1)) * 100;
                       
                       // Safeguard bounds
                       if (leftPct < 0 || leftPct > 100 || topPct < 0 || topPct > 100) return null;
