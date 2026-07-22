@@ -203,7 +203,7 @@ def _stream_detection_frames(video_id: str, excluded_classes: str = None) -> Gen
     model = YOLO(weight_file)
     tracker = TrafficTracker()
     crossing_detector = LineCrossingDetector(debounce_frames=30)
-    box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.4, text_thickness=1)
+    box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.32, text_thickness=1, text_padding=2)
 
     # 0=person (pedestrian), 1=bicycle, 2=car, 3=motorcycle, 5=bus, 7=truck
     vehicle_class_ids = [0, 1, 2, 3, 5, 7]

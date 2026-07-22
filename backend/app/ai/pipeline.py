@@ -141,9 +141,8 @@ class TrafficPipeline:
         self._display_id_seq: int = 0
         self._display_id_map: Dict[int, int] = {}
         
-        # supervision v0.14 API: BoxAnnotator.annotate() accepts labels= directly.
-        # thickness=1 and text_scale=0.4 are tuned for 640p output frames.
-        self.box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.4, text_thickness=1)
+        # thickness=1 and text_scale=0.32 are tuned for crisp, compact, eye-catching labels.
+        self.box_annotator = sv.BoxAnnotator(thickness=1, text_scale=0.32, text_thickness=1, text_padding=2)
         
         # Fetch drawn polylines and polygons for this video
         self.paths = self._load_drawn_paths()
